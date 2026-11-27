@@ -1,0 +1,153 @@
+import XCTest
+@testable import CaptureCore
+
+final class SocketCaptureTests: XCTestCase {
+  func testFlowLimitPreservesOpenSocketBeforeOrdinaryRows() {
+    let store = FlowStore(maxCount: 2)
+    var socket = CaptureFlow.fixture(id: "live")
+    socket.webSocket = .init(state: "open")
+    store.apply(.init(type: "request", flow: socket))
+    store.apply(.init(type: "request", flow: .fixture(id: "old-http")))
+    store.apply(.init(type: "request", flow: .fixture(id: "new-http")))
+    store.apply(.init(type: "webSocketMessage", flowID: "live", socketMessage: message("later")))
+    XCTAssertEqual(store.flows.map(\.id), ["live", "new-http"])
+    XCTAssertEqual(store.flows.first?.socketMessages?.map(\.id), ["later"])
+  }
+
+  func testAllOpenSocketLimitRemainsBoundedAndReportsEviction() {
+    let store = FlowStore(maxCount: 1)
+    for id in ["one", "two"] {
+      var socket = CaptureFlow.fixture(id: id)
+      socket.webSocket = .init(state: "open")
+      store.apply(.init(type: "request", flow: socket))
+    }
+    XCTAssertEqual(store.flows.map(\.id), ["two"])
+    XCTAssertEqual(store.evictedOpenSocketCount, 1)
+    store.clear()
+    XCTAssertEqual(store.evictedOpenSocketCount, 0)
+  }
+
+  func testClosedSocketsCanBeEvictedAndFullLiveStoreRejectsOrdinaryRow() {
+    let store = FlowStore(maxCount: 2)
+    var open = CaptureFlow.fixture(id: "open")
+    open.webSocket = .init(state: "open")
+    var closed = CaptureFlow.fixture(id: "closed")
+    closed.webSocket = .init(state: "closed")
+    closed.socketMessages = [message("saved")]
+    store.apply(.init(type: "request", flow: open))
+    store.apply(.init(type: "request", flow: closed))
+    var second = open
+    second.id = "second"
+    store.apply(.init(type: "request", flow: second))
+    XCTAssertEqual(store.flows.map(\.id), ["open", "second"])
+    XCTAssertEqual(store.retainedSocketBytes, 0)
+    store.apply(.init(type: "request", flow: .fixture(id: "http")))
+    XCTAssertEqual(store.flows.map(\.id), ["open", "second"])
+    XCTAssertEqual(store.evictedOpenSocketCount, 0)
+    XCTAssertEqual(store.unretainedRequestCount, 1)
+    store.clear()
+    XCTAssertEqual(store.unretainedRequestCount, 0)
+    let zero = FlowStore(maxCount: 0)
+    zero.apply(.init(type: "request", flow: open))
+    XCTAssertTrue(zero.flows.isEmpty)
+    XCTAssertEqual(zero.evictedOpenSocketCount, 1)
+  }
+  private func message(_ id: String, _ text: String = "hello", time: Double = 1) -> SocketMessage {
+    SocketMessage(id: id, timestamp: time, fromClient: true, kind: "text", text: text,
+      byteCount: text.utf8.count, truncated: false)
+  }
+  func testIncrementalMessagesSurviveFlowUpdatesAndClearDoesNotResurrect() {
+    let store = FlowStore()
+    var flow = CaptureFlow.fixture(id: "ws", statusCode: 101)
+    flow.webSocket = WebSocketInfo(state: "open", subprotocol: "mqtt")
+    store.apply(.init(type: "request", flow: flow))
+    store.apply(.init(type: "webSocketMessage", flowID: "ws", socketMessage: message("m1")))
+    store.apply(.init(type: "webSocketMessage", flowID: "ws", socketMessage: message("m1")))
+    flow.webSocket = WebSocketInfo(state: "closed", closeCode: 1000, endedAt: 3)
+    store.apply(.init(type: "update", flow: flow))
+    XCTAssertEqual(store.flows[0].socketMessages?.map(\.id), ["m1"])
+    XCTAssertEqual(store.flows[0].webSocket?.state, "closed")
+    store.clear()
+    store.apply(.init(type: "webSocketMessage", flowID: "ws", socketMessage: message("late")))
+    XCTAssertTrue(store.flows.isEmpty)
+    XCTAssertEqual(store.retainedSocketBytes, 0)
+  }
+  func testPerConnectionAndGlobalBudgetsEvictOldMessages() {
+    let store = FlowStore(maxSocketMessages: 2, maxSocketBytesPerFlow: 10_000, maxRetainedSocketBytes: 10_000)
+    store.apply(.init(type: "request", flow: .fixture(id: "ws")))
+    for id in ["1", "2", "3"] {
+      store.apply(.init(type: "webSocketMessage", flowID: "ws", socketMessage: message(id)))
+    }
+    XCTAssertEqual(store.flows[0].socketMessages?.map(\.id), ["2", "3"])
+    XCTAssertEqual(store.flows[0].socketDroppedMessages, 1)
+    let bounded = FlowStore(maxRetainedSocketBytes: 10)
+    bounded.apply(.init(type: "request", flow: .fixture(id: "ws")))
+    bounded.apply(.init(type: "webSocketMessage", flowID: "ws", socketMessage: message("large", String(repeating: "a", count: 100))))
+    XCTAssertEqual(bounded.flows[0].socketMessages?.count, 0)
+    XCTAssertEqual(bounded.flows[0].socketDroppedMessages, 1)
+    XCTAssertLessThanOrEqual(bounded.retainedSocketBytes, 10)
+  }
+  func testSessionAndNavigationPreserveMetadataWithoutRetainingMessages() throws {
+    var flow = CaptureFlow.fixture(id: "ws", statusCode: 101)
+    flow.webSocket = WebSocketInfo(state: "open")
+    flow.socketMessages = [message("m")]
+    XCTAssertEqual(RequestVisualState(flow: flow), .receiving)
+    XCTAssertEqual(try CaptureSessionCodec.flows(from: CaptureSessionCodec.data(for: [flow])), [flow])
+    let treeFlow = try XCTUnwrap(FlowURLTree.nodes(for: [flow]).first?.children?.first?.flow)
+    XCTAssertNil(treeFlow.socketMessages)
+    flow.socketMessages?[0].timestamp = .infinity
+    XCTAssertThrowsError(try CaptureSessionCodec.data(for: [flow]))
+    flow.socketMessages = [.init(id: "m", timestamp: 1, fromClient: false, kind: "binary", base64: "invalid!", byteCount: 3, truncated: false)]
+    XCTAssertThrowsError(try CaptureSessionCodec.data(for: [flow]))
+  }
+  func testLegacyFlowAndEventDecodeWithoutSocketFields() throws {
+    let data = try JSONEncoder().encode(CaptureFlow.fixture())
+    let flow = try JSONDecoder().decode(CaptureFlow.self, from: data)
+    XCTAssertNil(flow.webSocket)
+    XCTAssertNil(flow.socketMessages)
+    let event = try JSONDecoder().decode(CaptureEvent.self, from: Data(#"{"type":"webSocketMessage","flowID":"ws","socketMessage":{"id":"m","timestamp":1,"fromClient":true,"kind":"text","text":"hi","byteCount":2,"truncated":false}}"#.utf8))
+    XCTAssertEqual(event.socketMessage?.text, "hi")
+  }
+  func testStoppedOrRestoredSocketIsNoLongerLive() {
+    var flow = CaptureFlow.fixture(id: "ws", statusCode: 101)
+    flow.webSocket = WebSocketInfo(state: "open")
+    let store = FlowStore()
+    store.apply(.init(type: "request", flow: flow))
+    store.finishOpenSockets(at: 12, reason: "抓包已停止")
+    XCTAssertEqual(store.flows[0].webSocket?.state, "closed")
+    XCTAssertEqual(store.flows[0].webSocket?.endedAt, 12)
+    XCTAssertEqual(store.flows[0].webSocket?.closeReason, "抓包已停止")
+    XCTAssertNil(store.flows[0].webSocket?.closeCode)
+    XCTAssertEqual(RequestVisualState(flow: store.flows[0]), .complete)
+    var unfinishedHTTP = store.flows[0]
+    unfinishedHTTP.endedAt = nil
+    XCTAssertEqual(RequestVisualState(flow: unfinishedHTTP), .complete)
+    XCTAssertTrue(FlowActions.filter([unfinishedHTTP], query: "", method: "", status: "进行中", host: "").isEmpty)
+  }
+  func testFullHARExtensionsAndRedactedHARDoesNotLeakSocketPayloads() throws {
+    var flow = CaptureFlow.fixture(id: "ws", statusCode: 101)
+    flow.webSocket = .init(state: "open", subprotocol: "mqtt", closeReason: "private-close")
+    flow.socketMessages = [.init(id: "m", timestamp: 1, fromClient: true, kind: "text", text: "private-payload",
+      byteCount: 15, truncated: false, mqtt: [.init(packetType: "PUBLISH", topic: "private-topic", payloadText: "private-body")])]
+    let full = String(decoding: try HARExporter.data(for: [flow]), as: UTF8.self)
+    XCTAssertTrue(full.contains("_starRaftSocketMessages"))
+    XCTAssertTrue(full.contains("private-payload"))
+    let redacted = String(decoding: try HARExporter.data(for: [flow], redactSensitive: true), as: UTF8.self)
+    for secret in ["private-payload", "private-topic", "private-body", "private-close"] { XCTAssertFalse(redacted.contains(secret)) }
+    XCTAssertEqual(FlowActions.filter([flow], query: "", method: "", status: "进行中", host: "").count, 1)
+  }
+  func testGlobalBudgetEvictsAcrossConnectionsAndFlowEvictionReclaimsBytes() {
+    let sample = message("m", String(repeating: "a", count: 50))
+    let store = FlowStore(maxCount: 2, maxRetainedSocketBytes: sample.retainedBytes + 5)
+    for (index, id) in ["old", "new"].enumerated() {
+      store.apply(.init(type: "request", flow: .fixture(id: id)))
+      store.apply(.init(type: "webSocketMessage", flowID: id, socketMessage: message("m", String(repeating: "a", count: 50), time: Double(index))))
+    }
+    XCTAssertTrue(store.flows[0].socketMessages?.isEmpty == true)
+    XCTAssertEqual(store.flows[0].socketDroppedMessages, 1)
+    XCTAssertEqual(store.flows[1].socketMessages?.count, 1)
+    store.apply(.init(type: "request", flow: .fixture(id: "third")))
+    store.apply(.init(type: "request", flow: .fixture(id: "fourth")))
+    XCTAssertEqual(store.retainedSocketBytes, 0)
+  }
+}

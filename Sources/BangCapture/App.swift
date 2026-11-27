@@ -1,0 +1,834 @@
+import AppKit
+import CryptoKit
+import CaptureCore
+import Darwin
+import SwiftUI
+import UniformTypeIdentifiers
+
+@main
+struct StarRaftApp: App {
+  @NSApplicationDelegateAdaptor(ApplicationDelegate.self) private var appDelegate
+  @StateObject private var store = AppStore.shared
+
+  var body: some Scene {
+    WindowGroup("星舟") {
+      ContentView()
+        .environmentObject(store)
+        .frame(minWidth: 980, minHeight: 620)
+    }
+    .defaultSize(width: 1200, height: 780)
+    .commands {
+      CommandGroup(replacing: .newItem) {}
+      CommandMenu("抓包") {
+        Button(store.state == .running ? "停止抓包" : "开始抓包") { store.toggleCapture() }
+          .keyboardShortcut("r", modifiers: [.command])
+          .disabled(store.localCaptureBusy || store.state == .starting || store.state == .stopping || (store.isSessionBusy && store.state != .running))
+        Button("连接与证书…") { store.showConnection = true }
+          .keyboardShortcut("m", modifiers: [.command, .shift])
+        Button("代理规则…") { store.showProxySettings = true }
+          .keyboardShortcut(",", modifiers: [.command])
+        Divider()
+        Button("保存会话…") { store.saveSession() }
+          .keyboardShortcut("s", modifiers: [.command])
+          .disabled(store.flows.isEmpty || store.isSessionBusy)
+        Button("打开会话…") { store.openSession() }
+          .keyboardShortcut("o", modifiers: [.command])
+          .disabled(store.state == .running || store.state == .starting || store.state == .stopping || store.isSessionBusy)
+        Menu("最近打开的会话") {
+          ForEach(store.recentSessionURLs, id: \.self) { url in
+            Button(url.lastPathComponent) { store.openSession(at: url) }.help(url.path)
+          }
+          Divider()
+          Button("清除最近记录") { store.clearRecentSessions() }
+        }.disabled(store.recentSessionURLs.isEmpty)
+        Button("清空请求") { store.clear() }.keyboardShortcut("k", modifiers: [.command])
+        Button("导出脱敏 HAR…") { store.exportHAR(redactSensitive: true) }
+          .keyboardShortcut("e", modifiers: [.command])
+          .disabled(store.filteredFlows.isEmpty || store.isExporting)
+        Button("导出完整 HAR…") { store.exportHAR(redactSensitive: false) }
+          .disabled(store.filteredFlows.isEmpty || store.isExporting)
+      }
+    }
+  }
+}
+
+@MainActor
+final class ApplicationDelegate: NSObject, NSApplicationDelegate {
+  func applicationDidFinishLaunching(_ notification: Notification) {
+    NSApp.setActivationPolicy(.regular)
+    NSApp.activate(ignoringOtherApps: true)
+    AppStore.shared.startCaptureOnLaunch()
+  }
+
+  func application(_ application: NSApplication, open urls: [URL]) {
+    // Initial document events precede didFinishLaunching. Record the intent even
+    // if decoding fails so opening a snapshot never unexpectedly starts capture.
+    guard let url = urls.first else { return }
+    AppStore.shared.openSession(at: url)
+  }
+
+  func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+  func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    Task { @MainActor in
+      let store = AppStore.shared
+      if await store.prepareToQuit() {
+        store.shutdown()
+        sender.reply(toApplicationShouldTerminate: true)
+      } else { sender.reply(toApplicationShouldTerminate: false) }
+    }
+    return .terminateLater
+  }
+}
+
+@MainActor
+final class AppStore: ObservableObject {
+  static let shared = AppStore()
+
+  @Published private(set) var flows: [CaptureFlow] = [] {
+    didSet {
+      let structure = flows.map { TreeIdentity(id: $0.id, url: $0.effectiveURL) }
+      if structure != sessionTreeIdentity {
+        sessionTreeIdentity = structure
+        methodOptions = Array(Set(flows.map(\.method)).union(Self.commonMethods)).sorted()
+        var ids = Set<String>()
+        func visit(_ node: FlowURLNode) { ids.insert(node.id); (node.children ?? []).forEach(visit) }
+        FlowURLTree.nodes(for: flows).forEach(visit)
+        allURLNodeIDs = ids
+      }
+      updateFilter()
+    }
+  }
+  @Published private(set) var filteredFlows: [CaptureFlow] = []
+  @Published private(set) var urlTree: [FlowURLNode] = []
+  @Published private(set) var allURLNodeIDs: Set<String> = []
+  @Published var pendingMapping: URLMappingRule?
+  @Published var pendingExclusion: CaptureLocationRule?
+  @Published var pendingInclusion: CaptureLocationRule?
+  @Published private(set) var isSessionBusy = false
+  private static let commonMethods = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "CONNECT", "TRACE"]
+  @Published private(set) var methodOptions = AppStore.commonMethods.sorted()
+  @Published var selectedID: String?
+  @Published var followLatest = false
+  @Published private(set) var localProxyHealth: String?
+  private struct TreeIdentity: Equatable { let id: String; let url: String }
+  private var sessionTreeIdentity: [TreeIdentity] = []
+  private var filteredTreeIdentity: [TreeIdentity] = []
+  @Published private var sessionRevision: UInt64 = 0
+  @Published private var savedRevision: UInt64 = 0
+  @Published private(set) var sessionFileURL: URL?
+  @Published private(set) var recentSessionURLs: [URL] = (UserDefaults.standard.stringArray(forKey: "recentSessionPaths") ?? []).prefix(10).map { URL(fileURLWithPath: $0) }
+  var hasUnsavedSessionChanges: Bool { sessionRevision != savedRevision }
+  @Published private(set) var proxySettingsLoadMessage = "引擎未运行；规则将在开始抓包时加载。"
+  private var expectedSettingsDigest: String?
+  private var proxyMonitorTask: Task<Void, Never>?
+  @Published var search = "" {
+    didSet { updateFilter() }
+  }
+  @Published var methodFilter = "" { didSet { updateFilter() } }
+  @Published var protocolFilter = "" { didSet { updateFilter() } }
+  @Published var statusFilter = "" { didSet { updateFilter() } }
+  @Published var hostFilter = "" { didSet { updateFilter() } }
+  @Published var state: EngineState = .stopped
+  @Published var port: Int = UserDefaults.standard.object(forKey: "proxyPort") as? Int ?? 8080
+  @Published var showConnection = false
+  @Published var showProxySettings = false
+  @Published private(set) var proxySettings = ProxySettings()
+  @Published var notice: String? {
+    didSet { scheduleNoticeDismissal() }
+  }
+  var noticePresentation: NoticePresentation? { notice.map(NoticePresentation.presentation) }
+  private var noticeDismissTask: Task<Void, Never>?
+  private var noticeRevision: UInt64 = 0
+  @Published private(set) var captureLossMessage: String?
+  @Published private(set) var isExporting = false
+  @Published private(set) var isSavingBody = false
+  @Published private(set) var isExportingSocketMessages = false
+  @Published private(set) var localAddresses: [LocalAddress] = []
+  @Published var enginePath: String = UserDefaults.standard.string(forKey: "enginePath") ?? ""
+  @Published private(set) var localCaptureEnabled = false
+  @Published private(set) var localCaptureBusy = true
+  @Published private(set) var localProxyRestoreNeeded = false
+  private lazy var systemProxy = SystemProxyManager(backupURL: certificateDirectory.appendingPathComponent("system-proxy-backup.plist"))
+  private var localProxyTask: Task<Void, Never>?
+  private var startupRecoveryTask: Task<Void, Never>?
+  private var startupTask: Task<Void, Never>?
+  private var handledCaptureLaunch = false
+  private var hasSessionOpenIntent = false
+  private var localCaptureRequested = false
+  private var isPreparingToQuit = false
+
+  private let flowStore = FlowStore()
+  private let engine = CaptureEngine()
+  private var refreshTask: Task<Void, Never>?
+  private var exportTask: Task<Void, Error>?
+  private var bodySaveTask: Task<Void, Error>?
+  private var socketExportTask: Task<Void, Error>?
+  private var sessionTask: Task<Void, Never>?
+  private var dirty = false
+
+  init() {
+    refreshAddresses()
+    loadProxySettings()
+    engine.onEvent = { [weak self] event in
+      guard let self else { return }
+      if event.type == "proxySettingsStatus" {
+        if event.settingsLoaded == true {
+          guard event.settingsDigest == self.expectedSettingsDigest else {
+            self.proxySettingsLoadMessage = "引擎加载版本与当前界面规则不一致，请重新保存规则。"
+            return
+          }
+          self.proxySettingsLoadMessage = "引擎已加载当前规则；仅应用于新请求和新连接。"
+        } else {
+          self.proxySettingsLoadMessage = "引擎加载失败，继续使用上次成功规则：" + (event.message ?? "未知错误")
+        }
+        return
+      }
+      if event.type == "captureWarning" {
+        self.captureLossMessage = "抓包事件过载，部分记录未保留，会话可能不完整；网络转发继续进行。" + (event.droppedEvents.map { "本次丢弃 \($0) 个事件。" } ?? "")
+        return
+      }
+      guard event.flow != nil || event.socketMessage != nil else { return }
+      self.flowStore.apply(event)
+      if self.flowStore.evictedOpenSocketCount > 0 || self.flowStore.unretainedRequestCount > 0 {
+        self.captureLossMessage = "记录已达保留上限；\(self.flowStore.evictedOpenSocketCount) 个活跃连接被移除，\(self.flowStore.unretainedRequestCount) 条新请求未保留。被移除连接的后续消息无法显示，网络转发继续。"
+      }
+      self.sessionRevision &+= 1
+      self.dirty = true
+      self.scheduleRefresh()
+    }
+    engine.onState = { [weak self] state in
+      self?.state = state
+      if state == .stopped {
+        self?.proxySettingsLoadMessage = "引擎已停止；规则将在下次开始抓包时加载。"
+        self?.finishOpenSockets(reason: "抓包已停止")
+        if let self { self.flows = self.flowStore.flows }
+        self?.notice = "代理已停止。请关闭手机的手动代理，以恢复正常联网。"
+      } else if case .failed(let message) = state {
+        self?.finishOpenSockets(reason: "抓包引擎已退出")
+        if let self { self.flows = self.flowStore.flows }
+        self?.notice = message
+        if self?.localCaptureEnabled == true { self?.restoreLocalProxyAfterFailure() }
+      }
+    }
+    localProxyTask = Task { [weak self] in
+      guard let self else { return }
+      do {
+        if try await self.systemProxy.recover() { self.notice = "已恢复上次退出前保存的系统代理配置。" }
+      } catch {
+        self.localProxyRestoreNeeded = true
+        self.notice = "系统代理恢复失败：\(error.localizedDescription)。请点击「重试恢复」。"
+      }
+      self.localCaptureBusy = false
+    }
+    startupRecoveryTask = localProxyTask
+    proxyMonitorTask = Task { [weak self] in
+      while !Task.isCancelled {
+        try? await Task.sleep(for: .seconds(5))
+        guard !Task.isCancelled, let self else { return }
+        guard self.localCaptureEnabled, !self.localCaptureBusy, !self.isPreparingToQuit else { continue }
+        do { self.localProxyHealth = try await self.systemProxy.status(port: self.port) }
+        catch { self.localProxyHealth = "无法检查系统代理：\(error.localizedDescription)" }
+      }
+    }
+  }
+
+  func startCaptureOnLaunch() {
+    guard !handledCaptureLaunch else { return }
+    handledCaptureLaunch = true
+    let recovery = startupRecoveryTask
+    startupTask = Task { [weak self] in
+      await recovery?.value
+      guard !Task.isCancelled, let self, !self.isPreparingToQuit,
+        !self.hasSessionOpenIntent, !self.localCaptureBusy,
+        !self.localProxyRestoreNeeded, !self.isSessionBusy, self.state == .stopped else { return }
+      self.start()
+    }
+  }
+
+  var selectedFlow: CaptureFlow? { flows.first { $0.id == selectedID } }
+  private func finishOpenSockets(reason: String) {
+    if flowStore.flows.contains(where: { $0.webSocket?.state == "open" }) {
+      flowStore.finishOpenSockets(reason: reason)
+      sessionRevision &+= 1
+    }
+  }
+  private func updateFilter() {
+    filteredFlows = FlowActions.filter(
+      flows, query: search, method: methodFilter, status: statusFilter, host: hostFilter, protocolFilter: protocolFilter)
+    let identity = filteredFlows.map { TreeIdentity(id: $0.id, url: $0.effectiveURL) }
+    if identity != filteredTreeIdentity {
+      filteredTreeIdentity = identity
+      urlTree = FlowURLTree.nodes(for: filteredFlows)
+    }
+  }
+
+  func refreshAddresses() { localAddresses = Self.interfaceAddresses() }
+  var certificateDirectory: URL {
+    FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+      .appendingPathComponent("StarRaft", isDirectory: true)
+  }
+
+  var proxySettingsFile: URL { certificateDirectory.appendingPathComponent("proxy-settings.json") }
+
+  private func loadProxySettings() {
+    guard FileManager.default.fileExists(atPath: proxySettingsFile.path) else { return }
+    do {
+      let attributes = try FileManager.default.attributesOfItem(atPath: proxySettingsFile.path)
+      guard (attributes[.size] as? NSNumber)?.intValue ?? 0 <= 1024 * 1024 else {
+        throw CocoaError(.fileReadTooLarge)
+      }
+      let data = try Data(contentsOf: proxySettingsFile)
+      let settings = try JSONDecoder().decode(ProxySettings.self, from: data)
+      try settings.validate()
+      proxySettings = settings
+      expectedSettingsDigest = Self.digest(data)
+    } catch { notice = "读取代理规则失败：\(error.localizedDescription)。请在代理规则中检查并重新保存。" }
+  }
+
+  @discardableResult func saveProxySettings(_ settings: ProxySettings) -> Bool {
+    do {
+      try settings.validate()
+      try FileManager.default.createDirectory(at: certificateDirectory, withIntermediateDirectories: true)
+      let encoder = JSONEncoder()
+      encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+      let data = try encoder.encode(settings)
+      guard data.count <= 1024 * 1024 else { throw CocoaError(.fileWriteOutOfSpace) }
+      try data.write(to: proxySettingsFile, options: .atomic)
+      proxySettings = settings
+      expectedSettingsDigest = Self.digest(data)
+      proxySettingsLoadMessage = state == .running ? "规则已保存，等待引擎确认加载…" : "规则已保存；引擎开始抓包时加载。"
+      notice = "代理规则已保存；加载状态可在代理规则面板查看。"
+      return true
+    } catch {
+      notice = "保存代理规则失败：\(error.localizedDescription)"
+      return false
+    }
+  }
+
+  func start() {
+    guard !isPreparingToQuit, !isSessionBusy, !localProxyRestoreNeeded, state != .starting, state != .running, state != .stopping else { return }
+    guard (1024...65535).contains(port) else {
+      notice = "请输入 1024–65535 之间的代理端口。"
+      return
+    }
+    UserDefaults.standard.set(port, forKey: "proxyPort")
+    UserDefaults.standard.set(enginePath, forKey: "enginePath")
+    notice = nil
+    proxySettingsLoadMessage = "等待引擎确认加载当前规则…"
+    if !FileManager.default.fileExists(atPath: proxySettingsFile.path) {
+      guard saveProxySettings(proxySettings) else { return }
+      notice = nil
+    }
+    engine.start(
+      port: port, executable: enginePath.isEmpty ? nil : enginePath,
+      confDirectory: certificateDirectory, proxySettingsFile: proxySettingsFile)
+  }
+
+  func stop() {
+    guard !isPreparingToQuit, !localCaptureBusy else { return }
+    if localCaptureEnabled || localProxyRestoreNeeded {
+      localCaptureRequested = false
+      localCaptureBusy = true
+      localProxyTask = Task { [weak self] in
+        guard let self else { return }
+        if await self.restoreLocalProxy() { self.engine.stop() }
+        self.localCaptureBusy = false
+      }
+    } else { engine.stop() }
+  }
+
+  func setLocalCapture(_ enabled: Bool) {
+    guard !isPreparingToQuit, !localCaptureBusy else { return }
+    localCaptureRequested = enabled
+    localCaptureBusy = true
+    localProxyTask = Task { [weak self] in
+      guard let self else { return }
+      defer { self.localCaptureBusy = false }
+      if !enabled { _ = await self.restoreLocalProxy(); return }
+      guard !self.localProxyRestoreNeeded else {
+        _ = await self.restoreLocalProxy()
+        return
+      }
+      if self.state != .running { self.start() }
+      for _ in 0..<300 {
+        if self.state != .starting { break }
+        try? await Task.sleep(for: .milliseconds(50))
+      }
+      guard self.localCaptureRequested, self.state == .running else {
+        self.localCaptureRequested = false
+        self.notice = "代理引擎未就绪，本机代理配置没有更改。"
+        return
+      }
+      do {
+        let count = try await self.systemProxy.enable(port: self.port)
+        self.localCaptureEnabled = true
+        self.notice = "已开启本机 HTTP/HTTPS 抓包（\(count) 个网络服务）。首次 HTTPS 需要在钥匙串中信任星舟 CA。"
+        if self.state != .running || !self.localCaptureRequested { _ = await self.restoreLocalProxy() }
+      } catch {
+        self.localCaptureRequested = false
+        self.notice = "开启本机抓包失败：\(error.localizedDescription)"
+        // Recover any partial transaction before permitting another start.
+        do { _ = try await self.systemProxy.recover() }
+        catch { self.localProxyRestoreNeeded = true; self.notice = "本机代理恢复失败：\(error.localizedDescription)" }
+      }
+    }
+  }
+
+  func retryLocalProxyRestore() { setLocalCapture(false) }
+  func keepExternalProxySettings() {
+    guard !localCaptureBusy, !isPreparingToQuit else { return }
+    let alert = NSAlert()
+    alert.messageText = "保留当前系统代理设置？"
+    alert.informativeText = "仅当当前代理已不再指向星舟时才能停止接管。原配置备份会归档保留，不修改当前系统代理。"
+    alert.addButton(withTitle: "保留当前设置")
+    alert.addButton(withTitle: "取消")
+    guard alert.runModal() == .alertFirstButtonReturn else { return }
+    localCaptureBusy = true
+    localProxyTask = Task { [weak self] in
+      guard let self else { return }
+      defer { self.localCaptureBusy = false }
+      do {
+        let archive = try await self.systemProxy.abandonRecovery()
+        self.localCaptureEnabled = false
+        self.localCaptureRequested = false
+        self.localProxyRestoreNeeded = false
+        self.notice = "已保留当前系统代理，星舟停止接管。" + (archive.map { "原配置归档为 \($0.lastPathComponent)。" } ?? "")
+      } catch { self.notice = "无法停止接管：\(error.localizedDescription)" }
+    }
+  }
+  func showLocalCertificate() {
+    let certificate = certificateDirectory.appendingPathComponent("mitmproxy-ca-cert.cer")
+    guard FileManager.default.fileExists(atPath: certificate.path) else {
+      notice = "请先开始抓包，生成本机 CA 后再安装。"; return
+    }
+    NSWorkspace.shared.open(certificate)
+    notice = "请在钥匙串中添加并手动信任 mitmproxy CA；星舟不会自动修改证书信任。"
+  }
+
+  private func restoreLocalProxy() async -> Bool {
+    do {
+      try await systemProxy.disable()
+      localCaptureEnabled = false
+      localCaptureRequested = false
+      localProxyRestoreNeeded = false
+      notice = "本机抓包已关闭，已恢复原系统代理配置。"
+      return true
+    } catch {
+      localProxyRestoreNeeded = true
+      notice = "系统代理恢复失败：\(error.localizedDescription)。请点击「重试恢复」，或检查系统网络代理设置。"
+      return false
+    }
+  }
+  private func restoreLocalProxyAfterFailure() {
+    guard !localCaptureBusy else { return }
+    localCaptureBusy = true
+    localProxyTask = Task { [weak self] in
+      guard let self else { return }
+      _ = await self.restoreLocalProxy()
+      self.localCaptureBusy = false
+    }
+  }
+  func prepareToQuit() async -> Bool {
+    guard !isPreparingToQuit else { return false }
+    isPreparingToQuit = true
+    // A file panel has no worker yet. Let the user finish it before quitting.
+    if (isSessionBusy && sessionTask == nil) || (isExporting && exportTask == nil) || (isSavingBody && bodySaveTask == nil) || (isExportingSocketMessages && socketExportTask == nil) {
+      notice = "请先完成或取消当前文件选择，再退出星舟。"
+      isPreparingToQuit = false
+      return false
+    }
+    await sessionTask?.value
+    _ = await exportTask?.result
+    _ = await bodySaveTask?.result
+    _ = await socketExportTask?.result
+    if !flowStore.flows.isEmpty, sessionRevision != savedRevision {
+      let alert = NSAlert()
+      alert.messageText = "退出前保存抓包会话？"
+      alert.informativeText = "当前会话有未保存的记录或更新。会话文件包含原始请求及凭证。"
+      alert.addButton(withTitle: "保存快照并退出")
+      alert.addButton(withTitle: "不保存并退出")
+      alert.addButton(withTitle: "取消")
+      let response = alert.runModal()
+      if response == .alertThirdButtonReturn { isPreparingToQuit = false; return false }
+      if response == .alertFirstButtonReturn {
+        let panel = NSSavePanel()
+        panel.title = "保存会话并退出"
+        panel.nameFieldStringValue = "star-raft.starraft"
+        panel.allowedContentTypes = [UTType(filenameExtension: "starraft") ?? .json]
+        let accepted = await withCheckedContinuation { continuation in
+          panel.begin { continuation.resume(returning: $0 == .OK) }
+        }
+        guard accepted, let url = panel.url else { isPreparingToQuit = false; return false }
+        let snapshot = flowStore.flows
+        do {
+          try await Task.detached(priority: .utility) {
+            try CaptureSessionCodec.data(for: snapshot).write(to: url, options: .atomic)
+          }.value
+        } catch {
+          notice = "保存失败，已取消退出：\(error.localizedDescription)"
+          isPreparingToQuit = false
+          return false
+        }
+      }
+    }
+    localCaptureRequested = false
+    await localProxyTask?.value
+    localCaptureBusy = true
+    let restored = await restoreLocalProxy()
+    localCaptureBusy = false
+    if !restored { isPreparingToQuit = false }
+    return restored
+  }
+  func shutdown() {
+    startupTask?.cancel()
+    engine.shutdown()
+    refreshTask?.cancel()
+    exportTask?.cancel()
+    bodySaveTask?.cancel()
+    socketExportTask?.cancel()
+    sessionTask?.cancel()
+    proxyMonitorTask?.cancel()
+    noticeDismissTask?.cancel()
+  }
+
+  private func scheduleNoticeDismissal() {
+    noticeDismissTask?.cancel()
+    noticeDismissTask = nil
+    noticeRevision &+= 1
+    guard let notice, let delay = NoticePresentation.presentation(for: notice).autoDismissAfter else { return }
+    let revision = noticeRevision
+    noticeDismissTask = Task { [weak self] in
+      do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+      guard !Task.isCancelled, let self, self.noticeRevision == revision else { return }
+      self.notice = nil
+    }
+  }
+  func toggleCapture() { state == .running ? stop() : start() }
+
+  func clear() {
+    guard !isPreparingToQuit, !isSessionBusy else { return }
+    resetSession()
+  }
+
+  private func resetSession() {
+    flowStore.clear()
+    flows = []
+    selectedID = nil
+    dirty = false
+    captureLossMessage = nil
+    sessionRevision &+= 1
+    savedRevision = sessionRevision
+    sessionFileURL = nil
+  }
+
+  private func scheduleRefresh() {
+    guard refreshTask == nil else { return }
+    refreshTask = Task { [weak self] in
+      try? await Task.sleep(for: .milliseconds(100))
+      guard !Task.isCancelled, let self else { return }
+      if self.dirty {
+        self.flows = self.flowStore.flows
+        self.dirty = false
+        if let id = self.selectedID, !self.flows.contains(where: { $0.id == id }) {
+          self.selectedID = nil
+        }
+      }
+      self.refreshTask = nil
+    }
+  }
+
+  func exportHAR(redactSensitive: Bool = true) {
+    guard !isPreparingToQuit, !isExporting, !filteredFlows.isEmpty else { return }
+    // Keep the exact visible snapshot at invocation, even if capture/search changes in the panel.
+    let snapshot = filteredFlows
+    let mode = redactSensitive ? "脱敏" : "完整"
+    isExporting = true
+    let panel = NSSavePanel()
+    panel.title = "导出当前筛选的请求"
+    panel.message = "导出点击时的 \(snapshot.count) 条请求\(mode)快照；后续抓到的请求不包含在内。"
+    panel.nameFieldStringValue = redactSensitive ? "star-raft-redacted" : "star-raft"
+    panel.allowedContentTypes = [UTType(filenameExtension: "har") ?? .json]
+    panel.begin { [weak self] response in
+      guard let self else { return }
+      guard response == .OK, let url = panel.url else {
+        self.isExporting = false
+        return
+      }
+      self.notice = "正在导出 \(snapshot.count) 条请求\(mode)快照…"
+      let worker = Task.detached(priority: .utility) {
+        try Task.checkCancellation()
+        let data = try HARExporter.data(for: snapshot, redactSensitive: redactSensitive)
+        try Task.checkCancellation()
+        try data.write(to: url, options: .atomic)
+      }
+      self.exportTask = worker
+      Task { [weak self] in
+        let result = await worker.result
+        guard let self else { return }
+        self.exportTask = nil
+        self.isExporting = false
+        switch result {
+        case .success:
+          self.notice = "已导出 \(snapshot.count) 条请求\(mode)快照至 \(url.lastPathComponent)。HAR 包含请求和响应内容，请妥善保存。"
+        case .failure(let error):
+          if !(error is CancellationError) {
+            self.notice = "导出失败：\(error.localizedDescription)"
+          }
+        }
+      }
+    }
+  }
+
+  func copy(_ value: String) {
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(value, forType: .string)
+  }
+
+  func saveSession() {
+    guard !isPreparingToQuit, !isSessionBusy, !flowStore.flows.isEmpty else { return }
+    let snapshot = flowStore.flows
+    let revision = sessionRevision
+    let panel = NSSavePanel()
+    panel.title = "保存抓包会话"
+    panel.nameFieldStringValue = sessionFileURL?.lastPathComponent ?? "star-raft.starraft"
+    panel.allowedContentTypes = [UTType(filenameExtension: "starraft") ?? .json]
+    panel.message = "保存点击时的 \(snapshot.count) 条记录及已捕获正文，包含原始凭证和敏感内容，请妥善保存。"
+    isSessionBusy = true
+    panel.begin { [weak self] response in
+      guard let self else { return }
+      guard response == .OK, let url = panel.url else { self.isSessionBusy = false; return }
+      self.sessionTask = Task { [weak self] in
+        let worker = Task.detached(priority: .utility) {
+          let data = try CaptureSessionCodec.data(for: snapshot)
+          try Task.checkCancellation()
+          try data.write(to: url, options: .atomic)
+        }
+        let result = await withTaskCancellationHandler { await worker.result } onCancel: { worker.cancel() }
+        guard let self else { return }
+        self.isSessionBusy = false
+        self.sessionTask = nil
+        switch result {
+        case .success:
+          self.savedRevision = revision
+          self.sessionFileURL = url
+          self.rememberSession(url)
+          self.notice = "已保存 \(snapshot.count) 条记录至 \(url.lastPathComponent)。"
+        case .failure(let error): self.notice = "保存会话失败：\(error.localizedDescription)"
+        }
+      }
+    }
+  }
+
+  func openSession() {
+    guard !isPreparingToQuit, !isSessionBusy, state != .running, state != .starting, state != .stopping else { return }
+    let panel = NSOpenPanel()
+    panel.title = "打开抓包会话"
+    panel.allowedContentTypes = [UTType(filenameExtension: "starraft") ?? .json, .json]
+    panel.allowsMultipleSelection = false
+    panel.message = "打开后替换当前记录，不启动代理；仅打开可信的会话文件。"
+    isSessionBusy = true
+    panel.begin { [weak self] response in
+      guard let self else { return }
+      guard response == .OK, let url = panel.url else { self.isSessionBusy = false; return }
+      self.isSessionBusy = false
+      self.openSession(at: url)
+    }
+  }
+
+  func openSession(at url: URL) {
+    hasSessionOpenIntent = true
+    guard url.isFileURL else { notice = "仅支持打开本机会话文件。"; return }
+    guard !isPreparingToQuit, !isSessionBusy else { notice = "请先完成当前会话操作。"; return }
+    guard state != .running, state != .starting, state != .stopping else {
+      notice = "请先停止抓包，再打开会话文件；当前记录保持不变。"; return
+    }
+    if !self.flows.isEmpty {
+        let alert = NSAlert()
+        alert.messageText = "替换当前抓包记录？"
+        alert.informativeText = "未保存的当前记录将被替换，请先保存需要保留的会话。"
+        alert.addButton(withTitle: "打开并替换")
+        alert.addButton(withTitle: "取消")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+      }
+      self.isSessionBusy = true
+      self.sessionTask = Task { [weak self] in
+        let worker = Task.detached(priority: .utility) {
+          let handle = try FileHandle(forReadingFrom: url)
+          defer { try? handle.close() }
+          let data = try handle.read(upToCount: CaptureSessionCodec.maximumFileBytes + 1) ?? Data()
+          try Task.checkCancellation()
+          return try CaptureSessionCodec.flows(from: data)
+        }
+        let result = await withTaskCancellationHandler { await worker.result } onCancel: { worker.cancel() }
+        guard !Task.isCancelled, let self else { return }
+        self.isSessionBusy = false
+        self.sessionTask = nil
+        switch result {
+        case .success(let restored):
+          guard self.state != .running, self.state != .starting, self.state != .stopping else {
+            self.notice = "抓包已启动，取消替换会话以保留新记录。"
+            return
+          }
+          // A quit request may be awaiting this worker. Replace atomically even
+          // then; the UI-only clear guard must not turn replacement into append.
+          self.resetSession()
+          restored.forEach { self.flowStore.apply(.init(type: "request", flow: $0)) }
+          self.flowStore.finishOpenSockets(reason: "会话快照（非实时连接）")
+          self.flows = self.flowStore.flows
+          self.sessionFileURL = url
+          self.savedRevision = self.sessionRevision
+          self.rememberSession(url)
+          self.search = ""; self.methodFilter = ""; self.statusFilter = ""; self.hostFilter = ""; self.protocolFilter = ""
+          self.notice = "已打开 \(restored.count) 条记录，正文保留预算仍为 64 MiB。"
+        case .failure(let error): self.notice = "打开会话失败：\(error.localizedDescription)"
+        }
+      }
+  }
+
+  private static func digest(_ data: Data) -> String {
+    SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+  }
+
+  private func rememberSession(_ url: URL) {
+    let normalized = url.standardizedFileURL
+    recentSessionURLs = Array(([normalized] + recentSessionURLs.filter { $0.standardizedFileURL != normalized }).prefix(10))
+    UserDefaults.standard.set(recentSessionURLs.map(\.path), forKey: "recentSessionPaths")
+    NSDocumentController.shared.noteNewRecentDocumentURL(normalized)
+  }
+
+  func clearRecentSessions() {
+    recentSessionURLs = []
+    UserDefaults.standard.removeObject(forKey: "recentSessionPaths")
+    NSDocumentController.shared.clearRecentDocuments(nil)
+  }
+
+  func exportSocketMessages(_ flow: CaptureFlow, messages: [SocketMessage]) {
+    guard !isPreparingToQuit, !isExportingSocketMessages else { return }
+    isExportingSocketMessages = true
+    let panel = NSSavePanel()
+    panel.title = "导出长连接消息"
+    panel.nameFieldStringValue = "socket-messages.json"
+    panel.allowedContentTypes = [.json]
+    panel.message = "导出当前显示的 \(messages.count) 条消息快照及连接信息，可能包含凭证和敏感内容。"
+    panel.begin { [weak self] response in
+      guard let self else { return }
+      guard response == .OK, let url = panel.url else { self.isExportingSocketMessages = false; return }
+      let worker = Task.detached(priority: .utility) {
+        try Task.checkCancellation()
+        let data = try SocketMessagesExport.encode(flow: flow, messages: messages)
+        try Task.checkCancellation()
+        try data.write(to: url, options: .atomic)
+      }
+      self.socketExportTask = worker
+      Task { [weak self] in
+        let result = await worker.result
+        guard let self else { return }
+        self.socketExportTask = nil
+        self.isExportingSocketMessages = false
+        switch result {
+        case .success: self.notice = "已导出 \(messages.count) 条消息至 \(url.lastPathComponent)。"
+        case .failure(let error): self.notice = "导出消息失败：\(error.localizedDescription)"
+        }
+      }
+    }
+  }
+
+  func saveBody(_ body: CapturedBody) {
+    guard !isPreparingToQuit, !isSavingBody, body.text != nil || body.base64 != nil else { return }
+    isSavingBody = true
+    let panel = NSSavePanel()
+    panel.title = "保存已捕获正文"
+    let encodingNote = body.text != nil ? "文本统一保存为 UTF-8。" : "二进制保存已捕获的字节。"
+    panel.message = (body.truncated ? "正文不完整，仅保存当前已捕获的部分。" : "保存当前正文快照。") + encodingNote
+    let mime = body.mimeType.split(separator: ";", maxSplits: 1).first.map(String.init) ?? ""
+    let fileExtension = UTType(mimeType: mime)?.preferredFilenameExtension ?? "bin"
+    panel.nameFieldStringValue = "body.\(fileExtension)"
+    panel.begin { [weak self] response in
+      guard let self else { return }
+      guard response == .OK, let url = panel.url else {
+        self.isSavingBody = false
+        return
+      }
+      let worker = Task.detached(priority: .utility) {
+        try Task.checkCancellation()
+        guard let data = FlowActions.bodyData(body) else {
+          throw CocoaError(.fileReadCorruptFile)
+        }
+        try Task.checkCancellation()
+        try data.write(to: url, options: .atomic)
+      }
+      self.bodySaveTask = worker
+      Task { [weak self] in
+        let result = await worker.result
+        guard let self else { return }
+        self.bodySaveTask = nil
+        self.isSavingBody = false
+        switch result {
+        case .success:
+          self.notice = "已保存\(body.truncated ? "已捕获的部分正文" : "正文")至 \(url.lastPathComponent)。"
+        case .failure(let error):
+          if !(error is CancellationError) {
+            self.notice = "保存正文失败：\(error.localizedDescription)"
+          }
+        }
+      }
+    }
+  }
+
+  func chooseEngine() {
+    guard state != .running, state != .starting, state != .stopping else { return }
+    let panel = NSOpenPanel()
+    panel.title = "选择 mitmdump 可执行文件"
+    panel.canChooseFiles = true
+    panel.canChooseDirectories = false
+    panel.showsHiddenFiles = true
+    panel.allowsMultipleSelection = false
+    panel.begin { [weak self] response in
+      guard response == .OK, let url = panel.url else { return }
+      guard FileManager.default.isExecutableFile(atPath: url.path) else {
+        self?.notice = "请选择可执行的 mitmdump 文件。"
+        return
+      }
+      self?.enginePath = url.path
+      UserDefaults.standard.set(url.path, forKey: "enginePath")
+    }
+  }
+
+  private static func interfaceAddresses() -> [LocalAddress] {
+    var head: UnsafeMutablePointer<ifaddrs>?
+    guard getifaddrs(&head) == 0, let first = head else { return [] }
+    defer { freeifaddrs(head) }
+    var result: [(String, String)] = []
+    var pointer: UnsafeMutablePointer<ifaddrs>? = first
+    while let current = pointer {
+      defer { pointer = current.pointee.ifa_next }
+      guard let addr = current.pointee.ifa_addr, addr.pointee.sa_family == UInt8(AF_INET) else {
+        continue
+      }
+      let flags = Int32(current.pointee.ifa_flags)
+      let name = String(cString: current.pointee.ifa_name)
+      guard flags & IFF_UP != 0, flags & IFF_LOOPBACK == 0,
+        !name.hasPrefix("utun"), !name.hasPrefix("awdl"), !name.hasPrefix("llw")
+      else { continue }
+      var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+      if getnameinfo(
+        addr, socklen_t(addr.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST)
+        == 0
+      {
+        let address = String(cString: host)
+        if !address.hasPrefix("169.254.") { result.append((name, address)) }
+      }
+    }
+    var seen = Set<String>()
+    return result.sorted { $0.0 < $1.0 }.compactMap { name, address in
+      seen.insert(address).inserted ? LocalAddress(interface: name, address: address) : nil
+    }
+  }
+}
+
+struct LocalAddress: Identifiable, Equatable, Sendable {
+  let interface: String
+  let address: String
+  var id: String { address }
+}

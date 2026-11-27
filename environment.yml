@@ -1,0 +1,6 @@
+name: star-raft
+dependencies:
+  - python=3.12
+  - pip
+  - pip:
+      - mitmproxy==12.3.1

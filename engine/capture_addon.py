@@ -1,0 +1,891 @@
+"""Local capture protocol: UTF-8 JSON lines, one complete snapshot per event."""
+import asyncio
+import base64
+import codecs
+import hashlib
+import json
+import os
+from pathlib import Path
+from collections import OrderedDict, deque
+import threading
+import weakref
+from urllib.parse import urlsplit, urlunsplit
+import sys
+import time
+import zlib
+import brotli
+from mitmproxy.net.encoding import zstd
+from email.message import Message
+
+
+MAX_BODY = 1024 * 1024
+MAX_SOCKET_MESSAGE = 64 * 1024
+
+
+class MQTTDecoder:
+    """Bounded directional MQTT byte streams, including packets split across WS messages."""
+    NAMES = {1: "CONNECT", 2: "CONNACK", 3: "PUBLISH", 4: "PUBACK", 5: "PUBREC",
+             6: "PUBREL", 7: "PUBCOMP", 8: "SUBSCRIBE", 9: "SUBACK", 10: "UNSUBSCRIBE",
+             11: "UNSUBACK", 12: "PINGREQ", 13: "PINGRESP", 14: "DISCONNECT", 15: "AUTH"}
+
+    def __init__(self, maximum=256 * 1024):
+        self.maximum = maximum
+        self.buffers = {True: bytearray(), False: bytearray()}
+        self.skip = {True: 0, False: 0}
+        self.disabled = set()
+        self.version = 4
+
+    @staticmethod
+    def variable(data, start):
+        value = 0
+        for count in range(4):
+            if start + count >= len(data):
+                return None
+            digit = data[start + count]
+            value += (digit & 127) << (count * 7)
+            if digit < 128:
+                return value, start + count + 1
+        raise ValueError("Malformed MQTT remaining length")
+
+    @staticmethod
+    def string(data, start):
+        if start + 2 > len(data):
+            raise ValueError("Incomplete MQTT string")
+        length = int.from_bytes(data[start:start + 2], "big")
+        end = start + 2 + length
+        if end > len(data):
+            raise ValueError("Incomplete MQTT string")
+        return bytes(data[start + 2:end]).decode("utf-8", errors="replace"), end
+
+    @staticmethod
+    def properties(data, start):
+        parsed = MQTTDecoder.variable(data, start)
+        if parsed is None or parsed[0] + parsed[1] > len(data):
+            raise ValueError("Incomplete MQTT 5 properties")
+        return parsed[0] + parsed[1]
+
+    def feed(self, content, from_client):
+        # Consume incrementally, never copy an arbitrarily large WS message into the parser.
+        result, offset = [], 0
+        if from_client in self.disabled:
+            return result
+        buffer = self.buffers[from_client]
+        while offset < len(content):
+            if self.skip[from_client]:
+                count = min(self.skip[from_client], len(content) - offset)
+                self.skip[from_client] -= count
+                offset += count
+                continue
+            room = self.maximum - len(buffer)
+            count = min(room, len(content) - offset)
+            buffer.extend(content[offset:offset + count])
+            offset += count
+            while len(buffer) >= 2:
+                try:
+                    parsed = self.variable(buffer, 1)
+                except ValueError as error:
+                    result.append({"packetType": "INVALID", "error": str(error)})
+                    buffer.clear()
+                    return result
+                if parsed is None:
+                    break
+                size, header = parsed
+                total = header + size
+                if total > self.maximum:
+                    result.append({"packetType": self.NAMES.get(buffer[0] >> 4, "INVALID"),
+                                   "error": "MQTT packet exceeds 256 KiB inspection limit"})
+                    consumed = min(total, len(buffer))
+                    del buffer[:consumed]
+                    self.skip[from_client] = total - consumed
+                    break
+                if len(buffer) < total:
+                    break
+                first = buffer[0]
+                body = bytes(buffer[header:total])
+                del buffer[:total]
+                try:
+                    result.append(self.packet(first, body))
+                except (ValueError, IndexError) as error:
+                    result.append({"packetType": self.NAMES.get(first >> 4, "INVALID"), "error": str(error)})
+                if len(result) >= 64:
+                    result.append({"packetType": "LIMIT", "error": "MQTT inspection paused after 64 packets in one WS message"})
+                    buffer.clear()
+                    # Cannot safely resume mid-packet. Stop parsing this direction rather than mislabel bytes.
+                    self.disabled.add(from_client)
+                    return result
+            if room == 0:
+                buffer.clear()
+                result.append({"packetType": "INVALID", "error": "MQTT buffer limit reached"})
+                return result
+        return result
+
+    def packet(self, first, data):
+        kind = first >> 4
+        if kind not in self.NAMES:
+            raise ValueError("Invalid MQTT packet type")
+        if kind != 3 and (first & 15) != (2 if kind in (6, 8, 10) else 0):
+            raise ValueError("Invalid MQTT fixed-header flags")
+        result = {"packetType": self.NAMES[kind]}
+        if kind == 1:
+            protocol, position = self.string(data, 0)
+            if protocol not in ("MQTT", "MQIsdp") or position + 4 > len(data):
+                raise ValueError("Invalid MQTT CONNECT")
+            version = data[position]
+            if version not in (3, 4, 5):
+                raise ValueError("Unsupported MQTT protocol version")
+            self.version = version
+            # No CONNECT payload/client ID/username/password are included in parsed fields.
+        elif kind == 3:
+            qos = (first >> 1) & 3
+            if qos == 3:
+                raise ValueError("Invalid MQTT QoS")
+            topic, position = self.string(data, 0)
+            result.update(topic=topic.encode("utf-8")[:512].decode("utf-8", errors="ignore"), qos=qos)
+            if len(topic.encode("utf-8")) > 512:
+                result["error"] = "MQTT topic preview truncated to 512 characters"
+            if qos:
+                if position + 2 > len(data):
+                    raise ValueError("Missing MQTT packet ID")
+                result["packetID"] = self.packet_id(data[position:position + 2])
+                position += 2
+            if self.version == 5:
+                position = self.properties(data, position)
+            payload = data[position:position + 4096]
+            try:
+                result["payloadText"] = payload.decode("utf-8")
+            except UnicodeDecodeError:
+                result["payloadBase64"] = base64.b64encode(payload).decode("ascii")
+            if len(data) - position > 4096:
+                result["error"] = "MQTT payload preview truncated to 4096 bytes"
+        elif kind in (8, 10):
+            if len(data) < 2:
+                raise ValueError("Missing MQTT packet ID")
+            result["packetID"] = self.packet_id(data[:2])
+            position = self.properties(data, 2) if self.version == 5 else 2
+            topics = []
+            while position < len(data):
+                topic, position = self.string(data, position)
+                topics.append(topic.encode("utf-8")[:512].decode("utf-8", errors="ignore"))
+                if len(topic.encode("utf-8")) > 512:
+                    result["error"] = "MQTT topic preview truncated to 512 bytes"
+                if kind == 8:
+                    if position == len(data):
+                        raise ValueError("Missing MQTT subscription options")
+                    position += 1
+                if len(topics) >= 128:
+                    result["error"] = "MQTT topic list preview limited to 128"
+                    break
+            result["topics"] = topics
+        elif kind in (4, 5, 6, 7, 9, 11):
+            if len(data) < 2:
+                raise ValueError("Missing MQTT packet ID")
+            result["packetID"] = self.packet_id(data[:2])
+        return result
+
+    @staticmethod
+    def packet_id(data):
+        value = int.from_bytes(data, "big")
+        if value == 0:
+            raise ValueError("Invalid MQTT packet ID zero")
+        return value
+
+
+class BodyBudget:
+    """Account retained prefixes only, evicting the oldest live collector first."""
+    def __init__(self, maximum=64 * 1024 * 1024):
+        self.maximum = max(0, maximum)
+        self.used = 0
+        self.collectors = OrderedDict()
+
+    def reserve(self, collector, count):
+        if collector.released:
+            return False
+        key = id(collector)
+        if key not in self.collectors:
+            self.collectors[key] = weakref.ref(collector)
+        while self.used + count > self.maximum:
+            if not self.collectors:
+                return False
+            _, reference = next(iter(self.collectors.items()))
+            oldest = reference()
+            if oldest is None:
+                self.collectors.popitem(last=False)
+                continue
+            oldest.release("engine-body-budget")
+            if collector.released:
+                return False
+        self.used += count
+        collector.retained += count
+        return True
+
+    def forget(self, collector):
+        self.used -= collector.retained
+        collector.retained = 0
+        self.collectors.pop(id(collector), None)
+
+
+def _event_cost(value):
+    # Conservative retained-object/potential JSON size bound, without serialization
+    # or UTF-8 copies on the network loop. JSON escaping costs at most six bytes.
+    if isinstance(value, str):
+        return 64 + len(value) * 6
+    if isinstance(value, dict):
+        return 128 + sum(_event_cost(k) + _event_cost(v) for k, v in value.items())
+    if isinstance(value, (list, tuple)):
+        return 64 + sum(_event_cost(v) for v in value)
+    return 32
+
+
+class EventWriter:
+    """Nonblocking producers; one bounded queue and one daemon own JSON/stdout."""
+    def __init__(self, sink=None, maximum_events=256, maximum_bytes=32 * 1024 * 1024):
+        self.sink = sink
+        self.maximum_events = maximum_events
+        self.maximum_bytes = maximum_bytes
+        self.queue = deque()
+        self.queued_bytes = 0
+        self.inflight_bytes = 0
+        self.inflight = False
+        self.dropped = 0
+        self.closed = False
+        self.condition = threading.Condition()
+        self.thread = None
+
+    @property
+    def queued_events(self):
+        with self.condition:
+            return len(self.queue)
+
+    def submit(self, event):
+        cost = _event_cost(event)
+        flow_id = event.get("flow", {}).get("id")
+        with self.condition:
+            if self.closed:
+                return
+            if self.thread is None:
+                if self.sink is None:
+                    self.sink = sys.stdout
+                self.thread = threading.Thread(target=self._run, name="star-raft.events", daemon=True)
+                self.thread.start()
+            # Superseded intermediate snapshots need not occupy the queue.
+            if flow_id:
+                kept = deque()
+                for old, size in self.queue:
+                    if old["type"] == "update" and old.get("flow", {}).get("id") == flow_id:
+                        self.queued_bytes -= size
+                    else:
+                        kept.append((old, size))
+                self.queue = kept
+            def fits():
+                return len(self.queue) < self.maximum_events and self.queued_bytes + self.inflight_bytes + cost <= self.maximum_bytes
+            if event["type"] != "update" and not fits():
+                kept = deque()
+                for old, size in self.queue:
+                    if old["type"] == "update":
+                        self.queued_bytes -= size
+                        self.dropped += 1
+                    else:
+                        kept.append((old, size))
+                self.queue = kept
+            if not fits():
+                self.dropped += 1
+            else:
+                self.queue.append((event, cost))
+                self.queued_bytes += cost
+            self.condition.notify_all()
+
+    def _write(self, event):
+        line = json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n"
+        if len(line.encode("utf-8")) > 16 * 1024 * 1024:
+            line = json.dumps({"type":"captureWarning", "message":"Event exceeded 16 MiB protocol limit", "droppedEvents":1}) + "\n"
+        self.sink.write(line)
+        self.sink.flush()
+
+    def _run(self):
+        while True:
+            with self.condition:
+                self.condition.wait_for(lambda: self.queue or self.dropped or self.closed)
+                if not self.queue and not self.dropped and self.closed:
+                    return
+                # Ready must precede diagnostic records, even after producer overload.
+                if self.dropped and (not self.queue or self.queue[0][0]["type"] != "ready"):
+                    event = {"type":"captureWarning", "message":"Capture output overloaded; events were discarded", "droppedEvents":self.dropped}
+                    self.dropped = 0
+                    size = 0
+                else:
+                    event, size = self.queue.popleft()
+                    self.queued_bytes -= size
+                self.inflight, self.inflight_bytes = True, size
+            try:
+                self._write(event)
+            except (OSError, ValueError):
+                with self.condition:
+                    self.queue.clear()
+                    self.queued_bytes = 0
+                    self.closed = True
+                    self.dropped = 0
+                return
+            finally:
+                with self.condition:
+                    self.inflight, self.inflight_bytes = False, 0
+                    self.condition.notify_all()
+
+    def drain(self, timeout=1):
+        with self.condition:
+            return self.condition.wait_for(lambda: not self.queue and not self.inflight and not self.dropped, timeout)
+
+    def close(self):
+        with self.condition:
+            self.closed = True
+            self.condition.notify_all()
+        if self.thread:
+            self.thread.join(timeout=1)
+
+
+class Location:
+    """Validated host/location matcher; wildcards are suffix hosts and trailing paths."""
+    def __init__(self, value, require_scheme=False):
+        if not isinstance(value, str) or not value or value != value.strip():
+            raise ValueError("Invalid location")
+        if not value.isascii():
+            raise ValueError("Use punycode for international domains and percent-encoding for URL paths/queries")
+        self.has_scheme = "://" in value
+        if require_scheme and not self.has_scheme:
+            raise ValueError("Mapping source requires HTTP(S) URL")
+        parsed = urlsplit(value if self.has_scheme else "//" + value)
+        self.scheme = parsed.scheme.lower() if self.has_scheme else None
+        if self.scheme not in (None, "http", "https") or parsed.username is not None or parsed.password is not None or parsed.fragment:
+            raise ValueError("Only HTTP(S) locations without credentials/fragments are supported")
+        self.host = (parsed.hostname or "").lower().rstrip(".")
+        self.wild_host = self.host.startswith("*.")
+        self.host = self.host[2:] if self.wild_host else self.host
+        if not self.host or "*" in self.host or any(c.isspace() for c in self.host):
+            raise ValueError("Invalid host wildcard")
+        authority = parsed.netloc
+        if authority.endswith(":"):
+            raise ValueError("Empty port")
+        explicit_port = None if authority.endswith(":*") else parsed.port
+        if explicit_port is not None and not 1 <= explicit_port <= 65535:
+            raise ValueError("Invalid port")
+        self.any_port = authority.endswith(":*") or not self.has_scheme
+        self.port = None if self.any_port else explicit_port if explicit_port is not None else (443 if self.scheme == "https" else 80)
+        if not self.any_port and not 1 <= self.port <= 65535:
+            raise ValueError("Invalid port")
+        # A bare host may explicitly constrain its port, but without one matches all ports.
+        if not self.has_scheme and explicit_port is not None:
+            self.port, self.any_port = explicit_port, False
+        self.path = parsed.path
+        self.wild_path = self.path.endswith("*")
+        if "*" in (self.path[:-1] if self.wild_path else self.path) or "*" in parsed.query:
+            raise ValueError("Only a trailing path wildcard is supported")
+        self.path = self.path[:-1] if self.wild_path else self.path
+        self.query = parsed.query
+
+    def matches(self, url):
+        parsed = urlsplit(url)
+        host = (parsed.hostname or "").lower().rstrip(".")
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        return ((not self.scheme or self.scheme == parsed.scheme)
+                and (host == self.host or self.wild_host and host.endswith("." + self.host))
+                and (self.any_port or port == self.port)
+                and (not self.path or ((parsed.path or "/").startswith(self.path) if self.wild_path else (parsed.path or "/") == self.path))
+                and (not self.query or parsed.query == self.query))
+
+
+class Mapping:
+    def __init__(self, row):
+        self.source = Location(row["fromURL"], require_scheme=True)
+        if not self.source.path and not self.source.wild_path:
+            self.source.path = "/"
+        self.target = urlsplit(row["toURL"])
+        Location(row["toURL"], require_scheme=True)
+        if "*" in row["toURL"]:
+            raise ValueError("Mapping target must be a concrete URL")
+        self.preserve_host = row.get("preserveHost", False)
+        if not isinstance(self.preserve_host, bool):
+            raise ValueError("Invalid preserveHost")
+
+    def rewrite(self, url):
+        if not self.source.matches(url):
+            return None
+        original = urlsplit(url)
+        suffix = (original.path or "/")[len(self.source.path):] if self.source.wild_path else ""
+        path = (self.target.path or "/") + suffix
+        return urlunsplit((self.target.scheme, self.target.netloc, path,
+                           self.target.query or original.query, ""))
+
+
+class ProxySettings:
+    def __init__(self, value):
+        if not isinstance(value, dict):
+            raise ValueError("Settings must be an object")
+        self.mapping_enabled = value.get("mappingEnabled", False)
+        if not isinstance(self.mapping_enabled, bool):
+            raise ValueError("Invalid mappingEnabled")
+        self.mappings = self._rows(value, "mappings", Mapping)
+        self.includes = self._rows(value, "includes", self._recording_location)
+        self.excludes = self._rows(value, "excludes", self._recording_location)
+
+    @staticmethod
+    def _recording_location(row):
+        if "?" in row["location"]:
+            raise ValueError("Recording locations cannot contain queries")
+        return Location(row["location"])
+
+    @staticmethod
+    def _rows(value, name, factory):
+        rows = value.get(name, [])
+        if not isinstance(rows, list):
+            raise ValueError("Rules must be arrays")
+        result = []
+        for row in rows:
+            if not isinstance(row, dict) or not isinstance(row.get("id"), str) or not isinstance(row.get("enabled", True), bool):
+                raise ValueError("Invalid rule")
+            compiled = factory(row)
+            if row.get("enabled", True):
+                result.append(compiled)
+        return result
+
+    def records(self, url):
+        return not any(rule.matches(url) for rule in self.excludes) and (not self.includes or any(rule.matches(url) for rule in self.includes))
+
+
+class SettingsLoader:
+    def __init__(self, status_callback=None):
+        self.path = os.environ.get("STAR_RAFT_PROXY_SETTINGS")
+        self.signature = None
+        self.current_digest = None
+        self.current = ProxySettings({})
+        self.last_warning = None
+        self.failed_signature = None
+        self.retry_after = 0
+        self.status_callback = status_callback
+
+    def _status(self, loaded, digest, message):
+        if self.status_callback:
+            self.status_callback({"type": "proxySettingsStatus", "settingsLoaded": loaded,
+                                  "settingsDigest": digest, "message": message})
+
+    def get(self):
+        if not self.path:
+            return self.current
+        now = time.monotonic()
+        signature, digest = None, None
+        try:
+            stat = Path(self.path).stat()
+            signature = (stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino, stat.st_size)
+            if signature == self.signature:
+                # A transient stat failure may have reported rejection while the
+                # cached file remained unchanged. Confirm recovery immediately,
+                # before the failed-file retry throttle, using its loaded digest.
+                if self.retry_after:
+                    self.failed_signature, self.retry_after = None, 0
+                    self._status(True, self.current_digest, "Proxy settings loaded")
+                return self.current
+            if signature == self.failed_signature and now < self.retry_after:
+                return self.current
+            if stat.st_size > MAX_BODY:
+                raise ValueError("Proxy settings exceed 1 MiB")
+            raw = Path(self.path).read_bytes()
+            if len(raw) > MAX_BODY:
+                raise ValueError("Proxy settings exceed 1 MiB")
+            digest = hashlib.sha256(raw).hexdigest()
+            candidate = ProxySettings(json.loads(raw.decode("utf-8")))
+            self.current, self.signature = candidate, signature
+            self.current_digest = digest
+            self.failed_signature, self.retry_after = None, 0
+            self._status(True, digest, "Proxy settings loaded")
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            if signature == self.failed_signature and now < self.retry_after:
+                return self.current
+            self.failed_signature, self.retry_after = signature, now + 5
+            self._status(False, digest, f"Proxy settings rejected; previous settings remain active: {error}")
+            if self.last_warning is None or now - self.last_warning >= 5:
+                print(f"Star-Raft proxy settings rejected: {error}", file=sys.stderr, flush=True)
+                self.last_warning = now
+        return self.current
+
+
+def _headers(headers):
+    if headers is None:
+        return []
+    return [{"name": k, "value": v} for k, v in headers.items(multi=True)]
+
+
+def _body(message, streamed=None):
+    if message is None or (message.raw_content is None and streamed is None):
+        return None
+    raw = bytes(streamed.sample) if streamed else message.get_content(strict=False)
+    size = streamed.size if streamed else len(raw)
+    mime = message.headers.get("content-type", "")
+    media = mime.split(";", 1)[0].strip().lower()
+    textual = not (streamed and streamed.binary) and (media.startswith("text/") or media in {
+        "application/json", "application/xml", "application/javascript",
+        "application/x-www-form-urlencoded", "application/graphql",
+    } or media.endswith(("+json", "+xml")))
+    reason = streamed.reason if streamed else None
+    reason = reason or ("bodyLimit" if size > MAX_BODY else None)
+    reason = reason or ("streamInProgress" if streamed and not streamed.complete else None)
+    result = {"text": None, "base64": None, "byteCount": size,
+              "wireByteCount": streamed.raw_size if streamed else len(message.raw_content or b""),
+              "truncated": reason is not None, "truncationReason": reason, "mimeType": mime}
+    sample = raw[:MAX_BODY]
+    if textual:
+        metadata = Message(); metadata["content-type"] = mime
+        charset = metadata.get_content_charset() or "utf-8"
+        try:
+            # final=False tolerates only an incomplete final codepoint when truncated.
+            decoder = codecs.getincrementaldecoder(charset)(errors="strict")
+            result["text"] = decoder.decode(sample, final=not result["truncated"] and (not streamed or streamed.complete))
+            return result
+        except (LookupError, UnicodeDecodeError):
+            pass
+    result["base64"] = base64.b64encode(sample).decode("ascii")
+    return result
+
+
+def _certificate(flow):
+    return flow.request.host.lower().rstrip(".") == "mitm.it"
+
+
+class CaptureAddon:
+    def __init__(self, writer=None, body_budget=None):
+        self.writer = writer if writer is not None else EventWriter()
+        self.settings = SettingsLoader(self.writer.submit)
+        self.settings_task = None
+        if body_budget is None:
+            try:
+                maximum = int(os.environ.get("STAR_RAFT_BODY_BUDGET_BYTES", 64 * 1024 * 1024))
+            except ValueError:
+                maximum = 64 * 1024 * 1024
+            body_budget = BodyBudget(maximum)
+        self.body_budget = body_budget
+        # At most 16 active MQTT decoders, each with two <=256KiB streams.
+        # Weak references avoid retaining completed/discarded flows.
+        self.mqtt_decoders = weakref.WeakValueDictionary()
+
+    def requestheaders(self, flow):
+        if "capture_record" in flow.metadata:
+            return
+        request = flow.request
+        original_url = request.url
+        flow.metadata["capture_original"] = {"url": original_url, "scheme": request.scheme,
+            "host": request.host, "path": request.path, "port": request.port}
+        settings = self.settings.get()
+        certificate = _certificate(flow)
+        flow.metadata["capture_record"] = not certificate and settings.records(original_url)
+        if not certificate and settings.mapping_enabled:
+            for mapping in settings.mappings:
+                target = mapping.rewrite(original_url)
+                if target is not None:
+                    old_host = request.host_header
+                    request.url = target
+                    request.host_header = urlsplit(target).netloc
+                    if mapping.preserve_host and old_host is not None:
+                        request.host_header = old_host
+                    flow.metadata["capture_mapped_url"] = request.url
+                    break
+        self._stream(flow, "request")
+        if self._records(flow):
+            self._emit("request", flow)
+
+    def responseheaders(self, flow):
+        self._stream(flow, "response")
+        if self._records(flow):
+            self._emit("update", flow)
+
+    def _stream(self, flow, side):
+        if not self._records(flow):
+            # Excluded traffic still streams transparently; do not let mitmproxy
+            # buffer an unbounded download or hold SSE until EOF. Its certificate
+            # app uses ordinary buffered responses and remains untouched.
+            if not _certificate(flow):
+                getattr(flow, side).stream = True
+            return
+        message = getattr(flow, side)
+        collector = BodyCollector(message.headers.get("content-encoding", ""),
+                                  lambda: self._emit("update", flow), budget=self.body_budget)
+        flow.metadata["capture_" + side] = collector
+        message.stream = collector
+
+    def running(self):
+        # mitmproxy invokes running after proxyserver setup_servers has bound sockets.
+        self._emit("ready")
+        self.settings.get()
+        if self.settings.path:
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                return
+            self.settings_task = loop.create_task(self._watch_settings())
+
+    async def _watch_settings(self):
+        while True:
+            await asyncio.sleep(1)
+            self.settings.get()
+
+    def done(self):
+        if self.settings_task:
+            self.settings_task.cancel()
+        self.writer.close()
+
+    def request(self, flow):
+        if self._records(flow):
+            self._complete(flow, "request")
+            self._emit("update", flow)
+
+    def response(self, flow):
+        if self._records(flow):
+            self._complete(flow, "response")
+            self._emit("response", flow)
+            self._release(flow)
+
+    def error(self, flow):
+        if self._records(flow):
+            self._complete(flow, "request", interrupted=True)
+            self._complete(flow, "response", interrupted=True)
+            self._emit("error", flow)
+            self._release(flow)
+
+    def websocket_start(self, flow):
+        protocol = flow.response.headers.get("sec-websocket-protocol", "").strip().lower()
+        flow.metadata["capture_websocket"] = {"state": "open", "subprotocol": protocol or None}
+        flow.metadata["capture_ws_sequence"] = 0
+        if self._records(flow) and protocol in ("mqtt", "mqttv3.1", "mqttv3.1.1"):
+            if len(self.mqtt_decoders) < 16:
+                decoder = MQTTDecoder()
+                flow.metadata["capture_mqtt"] = decoder
+                self.mqtt_decoders[flow.id] = decoder
+            else:
+                flow.metadata["capture_mqtt_limit"] = True
+        if self._records(flow):
+            self._emit("update", flow)
+
+    def websocket_message(self, flow):
+        if not flow.websocket or not flow.websocket.messages:
+            return
+        message = flow.websocket.messages[-1]
+        if self._records(flow):
+            sequence = flow.metadata.get("capture_ws_sequence", 0) + 1
+            flow.metadata["capture_ws_sequence"] = sequence
+            content = message.content
+            sample = content[:MAX_SOCKET_MESSAGE]
+            is_text = int(message.type) == 1
+            item = {"id": flow.id + ":" + str(sequence), "timestamp": message.timestamp,
+                    "fromClient": message.from_client, "kind": "text" if is_text else "binary",
+                    "byteCount": len(content), "truncated": len(content) > len(sample)}
+            if is_text:
+                item["text"] = sample.decode("utf-8", errors="ignore")
+            else:
+                item["base64"] = base64.b64encode(sample).decode("ascii")
+            decoder = flow.metadata.get("capture_mqtt")
+            if decoder is not None:
+                item["mqtt"] = decoder.feed(content, message.from_client)
+            elif flow.metadata.pop("capture_mqtt_limit", False):
+                item["mqtt"] = [{"packetType": "LIMIT", "error": "MQTT inspection limited to 16 active connections; raw WebSocket capture continues"}]
+            self.writer.submit({"type": "webSocketMessage", "flowID": flow.id, "socketMessage": item})
+        # mitmproxy 12.3.1 keeps the current message in a local variable while
+        # yielding this hook, then forwards that object's content. Removing list
+        # history does not modify the message or prevent its forwarding.
+        flow.websocket.messages.clear()
+
+    def websocket_end(self, flow):
+        if flow.websocket is None:
+            return
+        flow.metadata["capture_websocket"] = {
+            "state": "closed", "subprotocol": flow.response.headers.get("sec-websocket-protocol"),
+            "closeCode": flow.websocket.close_code, "closeReason": flow.websocket.close_reason,
+            "endedAt": flow.websocket.timestamp_end,
+        }
+        flow.metadata.pop("capture_mqtt", None)
+        self.mqtt_decoders.pop(flow.id, None)
+        flow.websocket.messages.clear()
+        if self._records(flow):
+            self._emit("update", flow)
+
+    @staticmethod
+    def _release(flow):
+        for side in ("request", "response"):
+            collector = flow.metadata.get("capture_" + side)
+            if collector:
+                collector.release()
+                collector.on_progress = None
+
+    @staticmethod
+    def _records(flow):
+        return flow.metadata.get("capture_record", not _certificate(flow))
+
+    def _complete(self, flow, side, interrupted=False):
+        collector = flow.metadata.get("capture_" + side)
+        if collector and not collector.complete:
+            collector(b"")
+            if interrupted and collector.reason is None:
+                collector.reason = "interruptedBody"
+
+    def _emit(self, kind, flow=None):
+        event = {"type": kind}
+        if flow is not None:
+            request, response = flow.request, flow.response
+            response_collector = flow.metadata.get("capture_response")
+            finished = response.timestamp_end if response and (response_collector is None or response_collector.complete) else None
+            if flow.error:
+                finished = flow.error.timestamp
+            event["flow"] = {
+                "id": flow.id, "url": request.pretty_url, "method": request.method,
+                "scheme": request.scheme, "host": request.host, "path": request.path,
+                "port": request.port, "httpVersion": request.http_version,
+                "startedAt": request.timestamp_start, "endedAt": finished,
+                "statusCode": response.status_code if response else None,
+                "reason": response.reason if response else None,
+                "requestHeaders": _headers(request.headers),
+                "responseHeaders": _headers(response.headers) if response else [],
+                "requestBody": _body(request, flow.metadata.get("capture_request")),
+                "responseBody": _body(response, flow.metadata.get("capture_response")),
+                "error": flow.error.msg if flow.error else None,
+                "mappedURL": flow.metadata.get("capture_mapped_url"),
+            }
+            event["flow"].update(flow.metadata.get("capture_original", {}))
+            if "capture_websocket" in flow.metadata:
+                event["flow"]["webSocket"] = flow.metadata["capture_websocket"]
+                event["flow"]["endedAt"] = flow.metadata["capture_websocket"].get("endedAt")
+        self.writer.submit(event)
+
+
+class BodyCollector:
+    """Forward bytes unchanged; retain a bounded decoded prefix and decoded length."""
+    def __init__(self, encoding, on_progress=None, budget=None):
+        self.sample = bytearray()
+        self.size = 0
+        self.raw_sample = bytearray()
+        self.raw_size = 0
+        self.failed = False
+        self.reason = None
+        self.complete = False
+        self.on_progress = on_progress
+        self.last_progress = None
+        self.last_progress_size = 0
+        self.pending_progress = None
+        self.budget = budget if budget is not None else BodyBudget()
+        self.retained = 0
+        self.released = False
+        encoding = encoding.lower().strip()
+        self.encoding = encoding
+        self.binary = encoding not in ("", "identity", "gzip", "deflate", "br", "zstd")
+        self.decoder = zlib.decompressobj(31 if encoding == "gzip" else 15) if encoding in ("gzip", "deflate") else None
+        self.brotli = brotli.Decompressor() if encoding == "br" else None
+        self.zstd = zstd.ZstdDecompressor() if encoding == "zstd" else None
+        if not (self.decoder or self.brotli or self.zstd):
+            self.raw_sample = self.sample
+
+    def release(self, reason=None):
+        if reason:
+            self.reason = reason
+        self.budget.forget(self)
+        self.sample.clear()
+        self.raw_sample.clear()
+        self.released = True
+
+    def __del__(self):
+        self.budget.forget(self)
+
+    def _append(self, destination, data):
+        amount = min(len(data), MAX_BODY - len(destination))
+        if amount > 0 and self.budget.reserve(self, amount):
+            destination.extend(data[:amount])
+
+    def retain(self, decoded):
+        self.size += len(decoded)
+        self._append(self.sample, decoded)
+
+    def publish_progress(self):
+        self.pending_progress = None
+        if not self.complete:
+            self.last_progress = time.monotonic()
+            self.last_progress_size = self.size
+            self.on_progress()
+
+    def __call__(self, chunk):
+        self.raw_size += len(chunk)
+        if self.failed or self.raw_sample is not self.sample:
+            self._append(self.raw_sample, chunk)
+        try:
+            if self.failed:
+                pass
+            elif self.decoder:
+                pending = chunk
+                while pending:
+                    if self.decoder.eof:
+                        if self.encoding != "gzip":
+                            raise zlib.error("Trailing data after deflate stream")
+                        self.decoder = zlib.decompressobj(31)
+                    self.retain(self.decoder.decompress(pending, 65536))
+                    pending = self.decoder.unused_data if self.decoder.eof else self.decoder.unconsumed_tail
+            elif self.brotli:
+                decoded = self.brotli.process(chunk, output_buffer_limit=65536)
+                self.retain(decoded)
+                while decoded and not self.brotli.is_finished():
+                    decoded = self.brotli.process(b"", output_buffer_limit=65536)
+                    self.retain(decoded)
+            elif self.zstd:
+                pending = chunk
+                while pending:
+                    if self.zstd.eof:
+                        self.zstd = zstd.ZstdDecompressor()
+                    self.retain(self.zstd.decompress(pending, max_length=65536))
+                    while not self.zstd.eof and not self.zstd.needs_input:
+                        self.retain(self.zstd.decompress(b"", max_length=65536))
+                    pending = self.zstd.unused_data if self.zstd.eof else b""
+            else:
+                self.retain(chunk)
+        except (zlib.error, brotli.error, zstd.ZstdError, EOFError):
+            # Capture failures must never prevent forwarding the original network bytes.
+            self.failed = self.binary = True
+            if not self.released:
+                self.reason = "invalidEncoding"
+        if not chunk:
+            self.complete = True
+            if self.pending_progress:
+                self.pending_progress.cancel()
+                self.pending_progress = None
+            ended = (self.decoder.eof if self.decoder else
+                     self.brotli.is_finished() if self.brotli else
+                     self.zstd.eof if self.zstd else True)
+            # HTTP messages with no wire body need no compressed stream, e.g. HEAD/304.
+            if self.raw_size and not ended and not self.failed:
+                self.failed = self.binary = True
+                if not self.released:
+                    self.reason = "incompleteEncoding"
+        if self.failed:
+            self.size = self.raw_size
+            if self.sample is not self.raw_sample:
+                discarded = len(self.sample)
+                self.sample.clear()
+                self.budget.used -= discarded
+                self.retained -= discarded
+            self.sample = self.raw_sample
+        if chunk and self.size and self.on_progress:
+            now = time.monotonic()
+            # No serialization/copying per chunk. After the sample limit, progress
+            # counts grow geometrically so giant streams do not repeat 1 MiB forever.
+            growth = max(65536, self.last_progress_size // 4)
+            if self.last_progress is None:
+                self.publish_progress()
+            elif self.size <= MAX_BODY or self.size - self.last_progress_size >= growth:
+                if now - self.last_progress >= 0.2:
+                    if self.pending_progress:
+                        self.pending_progress.cancel()
+                    self.publish_progress()
+                elif self.pending_progress is None:
+                    try:
+                        loop = asyncio.get_running_loop()
+                    except RuntimeError:
+                        # Pure synchronous collectors have no scheduler; the final
+                        # request/response hook still emits their complete snapshot.
+                        pass
+                    else:
+                        self.pending_progress = loop.call_later(
+                            0.2 - (now - self.last_progress), self.publish_progress)
+        return chunk
+
+
+addons = [CaptureAddon()]

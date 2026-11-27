@@ -1,0 +1,524 @@
+import AppKit
+import CaptureCore
+import SwiftUI
+
+struct URLTreeTable: NSViewRepresentable {
+  let nodes: [FlowURLNode]
+  @Binding var selectedID: String?
+  @Binding var followLatest: Bool
+  var requestStates: [String: RequestVisualState] = [:]
+  var liveNodeIDs: Set<String>? = nil
+  var latestFlowID: String? = nil
+  var onMap: ((String) -> Void)? = nil
+  var onExclude: ((String) -> Void)? = nil
+  var onMapDirectory: ((String) -> Void)? = nil
+  var onRecording: ((String, Bool) -> Void)? = nil
+
+  init(nodes: [FlowURLNode], selectedID: Binding<String?>, followLatest: Binding<Bool> = .constant(false),
+    requestStates: [String: RequestVisualState] = [:], liveNodeIDs: Set<String>? = nil, latestFlowID: String? = nil,
+    onMap: ((String) -> Void)? = nil, onExclude: ((String) -> Void)? = nil,
+    onMapDirectory: ((String) -> Void)? = nil, onRecording: ((String, Bool) -> Void)? = nil) {
+    self.nodes = nodes
+    _selectedID = selectedID
+    _followLatest = followLatest
+    self.requestStates = requestStates
+    self.liveNodeIDs = liveNodeIDs
+    self.latestFlowID = latestFlowID
+    self.onMap = onMap
+    self.onExclude = onExclude
+    self.onMapDirectory = onMapDirectory
+    self.onRecording = onRecording
+  }
+
+  func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+  func makeNSView(context: Context) -> NSScrollView {
+    let scroll = NSScrollView()
+    scroll.hasVerticalScroller = true
+    scroll.hasHorizontalScroller = true
+    scroll.autohidesScrollers = true
+    scroll.borderType = .noBorder
+    scroll.backgroundColor = .textBackgroundColor
+    let outline = NSOutlineView()
+    outline.headerView = nil
+    outline.style = .fullWidth
+    outline.rowSizeStyle = .custom
+    outline.rowHeight = 18
+    outline.intercellSpacing = NSSize(width: 0, height: 1)
+    outline.indentationPerLevel = 14
+    outline.selectionHighlightStyle = .regular
+    outline.backgroundColor = .textBackgroundColor
+    outline.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
+    outline.allowsMultipleSelection = false
+    outline.allowsEmptySelection = true
+    let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("url"))
+    column.minWidth = 100
+    column.width = 340
+    column.resizingMask = .autoresizingMask
+    outline.addTableColumn(column)
+    outline.outlineTableColumn = column
+    outline.dataSource = context.coordinator
+    outline.delegate = context.coordinator
+    outline.target = context.coordinator
+    outline.doubleAction = #selector(Coordinator.doubleClicked(_:))
+    let menu = NSMenu()
+    menu.autoenablesItems = false
+    menu.delegate = context.coordinator
+    outline.menu = menu
+    context.coordinator.outline = outline
+    scroll.documentView = outline
+    context.coordinator.observeScrolling(scroll)
+    context.coordinator.update(nodes, selectedID: selectedID, outline: outline, scroll: scroll)
+    return scroll
+  }
+
+  func updateNSView(_ scroll: NSScrollView, context: Context) {
+    context.coordinator.parent = self
+    guard let outline = scroll.documentView as? NSOutlineView else { return }
+    context.coordinator.update(nodes, selectedID: selectedID, outline: outline, scroll: scroll)
+  }
+
+  static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
+    coordinator.stopHighlighting()
+    NotificationCenter.default.removeObserver(coordinator)
+    guard let outline = scroll.documentView as? NSOutlineView else { return }
+    outline.delegate = nil
+    outline.dataSource = nil
+    outline.target = nil
+    outline.doubleAction = nil
+    outline.menu?.delegate = nil
+    outline.menu = nil
+    coordinator.outline = nil
+  }
+
+  @MainActor final class Coordinator: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate, NSMenuDelegate {
+    var parent: URLTreeTable
+    weak var outline: NSOutlineView?
+    private var roots: [Item] = []
+    private var byID: [String: Item] = [:]
+    private var leaves: [String: Item] = [:]
+    private var signature: [Signature] = []
+    private var expandedIDs = Set<String>()
+    private var suppressSelection = false
+    private var restoring = false
+    private var observedFlowIDs: Set<String>?
+    private var highlightStarted: [String: TimeInterval] = [:]
+    private var branchHighlightStarted: [String: TimeInterval] = [:]
+    private var highlightTimer: Timer?
+    private let highlightDuration: TimeInterval = 3
+    private var previousUserScrollY: CGFloat = 0
+    private var wasFollowing = false
+    private var selectedDirectoryID: String?
+    private var displayedRequestStates: [String: RequestVisualState] = [:]
+
+    init(parent: URLTreeTable) { self.parent = parent }
+
+    private struct Signature: Equatable {
+      let id: String
+      let title: String
+      let url: String?
+      let flowID: String?
+      let children: Int?
+    }
+
+    final class Item: NSObject {
+      let id: String
+      let title: String
+      let flowID: String?
+      let url: String?
+      let children: [Item]?
+      let directoryMappingURL: String?
+      weak var parent: Item?
+      init(_ node: FlowURLNode) {
+        id = node.id
+        title = node.title
+        flowID = node.flow?.id
+        url = node.flow?.effectiveURL
+        children = node.children?.map(Item.init)
+        directoryMappingURL = node.directoryMappingURL
+        super.init()
+        children?.forEach { $0.parent = self }
+      }
+    }
+
+    func update(_ nodes: [FlowURLNode], selectedID: String?, outline: NSOutlineView, scroll: NSScrollView) {
+      var nextSignature: [Signature] = []
+      func inspect(_ node: FlowURLNode) {
+        nextSignature.append(Signature(id: node.id, title: node.title, url: node.flow?.effectiveURL,
+          flowID: node.flow?.id, children: node.children?.count))
+        for child in node.children ?? [] { inspect(child) }
+      }
+      for node in nodes { inspect(node) }
+      let hasNewRequests = observeRequests(nextSignature.compactMap(\.flowID))
+      branchHighlightStarted.removeAll(keepingCapacity: true)
+      @discardableResult func collectHighlights(_ node: FlowURLNode) -> TimeInterval? {
+        if let flow = node.flow { return highlightStarted[flow.id] }
+        let newest = (node.children ?? []).compactMap { collectHighlights($0) }.max()
+        if let newest { branchHighlightStarted[node.id] = newest }
+        return newest
+      }
+      for node in nodes { collectHighlights(node) }
+      let justEnabledFollow = parent.followLatest && !wasFollowing
+      wasFollowing = parent.followLatest
+      suppressSelection = true
+      defer { suppressSelection = false }
+      if let liveIDs = parent.liveNodeIDs { expandedIDs.formIntersection(liveIDs) }
+      if signature != nextSignature {
+        let scrollPosition = scroll.contentView.bounds.origin
+        let oldTop = max(0, outline.row(at: NSPoint(x: 1, y: scrollPosition.y)))
+        let oldVisibleIDs = (0..<outline.numberOfRows).compactMap { row -> (String, Int)? in
+          guard let item = outline.item(atRow: row) as? Item else { return nil }
+          return (item.id, row)
+        }
+        let topOffset = outline.numberOfRows > oldTop ? scrollPosition.y - outline.rect(ofRow: oldTop).minY : 0
+        signature = nextSignature
+        roots = nodes.map(Item.init)
+        byID = [:]
+        leaves = [:]
+        func index(_ item: Item) {
+          byID[item.id] = item
+          if let id = item.flowID { leaves[id] = item }
+          for child in item.children ?? [] { index(child) }
+        }
+        for root in roots { index(root) }
+        if parent.liveNodeIDs == nil { expandedIDs.formIntersection(Set(byID.keys)) }
+        restoring = true
+        outline.reloadData()
+        func restore(_ item: Item) {
+          if expandedIDs.contains(item.id) { outline.expandItem(item) }
+          for child in item.children ?? [] { restore(child) }
+        }
+        for root in roots { restore(root) }
+        restoring = false
+        // Anchor the same content, not the same absolute coordinate, when new rows arrive.
+        let candidates = oldVisibleIDs.sorted { abs($0.1 - oldTop) < abs($1.1 - oldTop) }
+        var restoredPosition = scrollPosition
+        for (id, oldRow) in candidates {
+          guard let item = byID[id] else { continue }
+          let row = outline.row(forItem: item)
+          guard row >= 0 else { continue }
+          restoredPosition.y = outline.rect(ofRow: row).minY + topOffset + CGFloat(oldTop - oldRow) * 19
+          break
+        }
+        let maximumY = max(0, outline.frame.height - scroll.contentView.bounds.height)
+        restoredPosition.y = min(maximumY, max(0, restoredPosition.y))
+        scroll.contentView.scroll(to: restoredPosition)
+        scroll.reflectScrolledClipView(scroll.contentView)
+      }
+      if selectedID != nil { selectedDirectoryID = nil }
+      if let id = selectedDirectoryID, let live = parent.liveNodeIDs, !live.contains(id) { selectedDirectoryID = nil }
+      let selected = selectedID.flatMap { leaves[$0] } ?? selectedDirectoryID.flatMap { byID[$0] }
+      let row = selected.map { outline.row(forItem: $0) } ?? -1
+      if row >= 0 {
+        if outline.selectedRow != row { outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false) }
+      } else if outline.selectedRow >= 0 {
+        outline.deselectAll(nil)
+      }
+      refreshHighlights()
+      if displayedRequestStates != parent.requestStates {
+        displayedRequestStates = parent.requestStates
+        // Status changes do not alter hierarchy. Patch visible cells without
+        // reloadData, preserving selection, scroll anchors and highlight time.
+        outline.enumerateAvailableRowViews { [weak self] _, row in
+          guard let self, let item = outline.item(atRow: row) as? Item,
+            let cell = outline.view(atColumn: 0, row: row, makeIfNecessary: false) as? RequestCellView
+          else { return }
+          self.configureStatus(cell, item: item)
+        }
+      }
+      if parent.followLatest && (hasNewRequests || justEnabledFollow) {
+        // Arrival order is independent of grouped tree order. A collapsed
+        // ancestor stays collapsed and is the visible target instead.
+        var item = parent.latestFlowID.flatMap { leaves[$0] }
+        while let current = item {
+          let row = outline.row(forItem: current)
+          if row >= 0 { outline.scrollRowToVisible(row); break }
+          item = current.parent
+        }
+      }
+    }
+
+    func observeScrolling(_ scroll: NSScrollView) {
+      NotificationCenter.default.addObserver(self, selector: #selector(userScrollStarted(_:)),
+        name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+      NotificationCenter.default.addObserver(self, selector: #selector(userScrolled(_:)),
+        name: NSScrollView.didLiveScrollNotification, object: scroll)
+    }
+
+    @objc private func userScrollStarted(_ note: Notification) {
+      previousUserScrollY = (note.object as? NSScrollView)?.contentView.bounds.minY ?? 0
+    }
+
+    @objc private func userScrolled(_ note: Notification) {
+      guard let scroll = note.object as? NSScrollView else { return }
+      let y = scroll.contentView.bounds.minY
+      if y < previousUserScrollY - 0.5, parent.followLatest {
+        parent.followLatest = false
+        wasFollowing = false
+      }
+      previousUserScrollY = y
+    }
+
+    // Observe the complete session, not the filtered tree. Search, expansion and
+    // response updates must not make an existing request look new again.
+    private func observeRequests(_ visibleIDs: [String]) -> Bool {
+      let completeIDs = parent.liveNodeIDs.map { ids in
+        Set(ids.compactMap { $0.hasPrefix("flow:") ? String($0.dropFirst(5)) : nil })
+      }
+      let currentIDs = completeIDs ?? Set(visibleIDs)
+      let hasNewRequests = observedFlowIDs.map { !currentIDs.subtracting($0).isEmpty } ?? false
+      let now = ProcessInfo.processInfo.systemUptime
+      if let observedFlowIDs {
+        for id in currentIDs.subtracting(observedFlowIDs) { highlightStarted[id] = now }
+      }
+      if completeIDs != nil {
+        observedFlowIDs = currentIDs
+        highlightStarted = highlightStarted.filter { currentIDs.contains($0.key) }
+      } else {
+        observedFlowIDs = (observedFlowIDs ?? []).union(currentIDs)
+      }
+      if !highlightStarted.isEmpty, highlightTimer == nil {
+        let timer = Timer(timeInterval: 1.0 / 20, repeats: true) { [weak self] _ in
+          MainActor.assumeIsolated { self?.refreshHighlights() }
+        }
+        timer.tolerance = 0.015
+        highlightTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+      }
+      return hasNewRequests
+    }
+
+    func stopHighlighting() {
+      highlightTimer?.invalidate()
+      highlightTimer = nil
+      highlightStarted.removeAll()
+      branchHighlightStarted.removeAll()
+    }
+
+    private func intensity(for id: String?) -> CGFloat {
+      guard let id, let started = highlightStarted[id] ?? branchHighlightStarted[id] else { return 0 }
+      let elapsed = ProcessInfo.processInfo.systemUptime - started
+      guard elapsed < highlightDuration else { return 0 }
+      if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { return 1 }
+      // Hold briefly so a busy stream is easy to spot, then fade out gently.
+      return CGFloat(min(1, (highlightDuration - elapsed) / 2))
+    }
+
+    private func refreshHighlights() {
+      let now = ProcessInfo.processInfo.systemUptime
+      highlightStarted = highlightStarted.filter { now - $0.value < highlightDuration }
+      branchHighlightStarted = branchHighlightStarted.filter { now - $0.value < highlightDuration }
+      outline?.enumerateAvailableRowViews { [weak self] rowView, row in
+        guard let self, let outline = self.outline,
+          let rowView = rowView as? RequestRowView else { return }
+        let item = outline.item(atRow: row) as? Item
+        rowView.highlightIntensity = self.intensity(for: item?.flowID ?? item?.id)
+      }
+      if highlightStarted.isEmpty {
+        highlightTimer?.invalidate()
+        highlightTimer = nil
+      }
+    }
+
+    final class RequestRowView: NSTableRowView {
+      var highlightIntensity: CGFloat = 0 {
+        didSet { if oldValue != highlightIntensity { needsDisplay = true } }
+      }
+
+      override func drawBackground(in dirtyRect: NSRect) {
+        super.drawBackground(in: dirtyRect)
+        guard !isSelected, highlightIntensity > 0 else { return }
+        NSColor.controlAccentColor.withAlphaComponent(0.17 * highlightIntensity).setFill()
+        bounds.fill()
+      }
+
+      override func drawSelection(in dirtyRect: NSRect) {
+        super.drawSelection(in: dirtyRect)
+        guard isSelected, highlightIntensity > 0 else { return }
+        NSColor.white.withAlphaComponent(0.85 * highlightIntensity).setFill()
+        NSRect(x: max(0, bounds.maxX - 5), y: bounds.minY + 2,
+          width: 3, height: max(0, bounds.height - 4)).fill()
+      }
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? {
+      let identifier = NSUserInterfaceItemIdentifier("url-tree-row")
+      let row = outlineView.makeView(withIdentifier: identifier, owner: self) as? RequestRowView ?? RequestRowView()
+      row.identifier = identifier
+      let node = item as? Item
+      row.highlightIntensity = intensity(for: node?.flowID ?? node?.id)
+      return row
+    }
+
+    @objc func doubleClicked(_ sender: NSOutlineView) {
+      guard sender.clickedRow >= 0, let item = sender.item(atRow: sender.clickedRow) as? Item,
+        item.children != nil else { return }
+      if sender.isItemExpanded(item) { sender.collapseItem(item) }
+      else { sender.expandItem(item) }
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+      menu.removeAllItems()
+      guard let outline, outline.clickedRow >= 0,
+        let item = outline.item(atRow: outline.clickedRow) as? Item else { return }
+      if let source = item.directoryMappingURL {
+        let entry = NSMenuItem(title: "映射此目录…", action: #selector(mapDirectory(_:)), keyEquivalent: "")
+        entry.target = self
+        entry.representedObject = source
+        entry.isEnabled = parent.onMapDirectory != nil
+        menu.addItem(entry)
+        addRecordingItems(to: menu, source: source)
+        return
+      }
+      guard let flowID = item.flowID else { return }
+      for (title, action, enabled) in [
+        ("为此请求添加映射…", #selector(mapRequest(_:)), parent.onMap != nil),
+      ] {
+        let entry = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        entry.target = self
+        entry.representedObject = flowID
+        entry.isEnabled = enabled
+        menu.addItem(entry)
+      }
+      addRecordingItems(to: menu, source: flowID)
+    }
+
+    private func addRecordingItems(to menu: NSMenu, source: String) {
+      menu.addItem(.separator())
+      for (title, action) in [
+        ("加入 Recording 包含规则…", #selector(includeRecording(_:))),
+        ("加入 Recording 排除规则…", #selector(excludeRecording(_:))),
+      ] {
+        let entry = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        entry.target = self
+        entry.representedObject = source
+        entry.isEnabled = parent.onRecording != nil
+        menu.addItem(entry)
+      }
+    }
+    @objc private func includeRecording(_ sender: NSMenuItem) {
+      if let source = sender.representedObject as? String { parent.onRecording?(source, true) }
+    }
+    @objc private func excludeRecording(_ sender: NSMenuItem) {
+      if let source = sender.representedObject as? String { parent.onRecording?(source, false) }
+    }
+
+    @objc private func mapRequest(_ sender: NSMenuItem) {
+      if let id = sender.representedObject as? String { parent.onMap?(id) }
+    }
+    @objc private func mapDirectory(_ sender: NSMenuItem) {
+      if let source = sender.representedObject as? String { parent.onMapDirectory?(source) }
+    }
+
+    @objc private func excludeRequest(_ sender: NSMenuItem) {
+      if let id = sender.representedObject as? String { parent.onExclude?(id) }
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
+      if let item = item as? Item { return item.children?.count ?? 0 }
+      return roots.count
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any {
+      if let item = item as? Item { return item.children![index] }
+      return roots[index]
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool {
+      (item as? Item)?.children != nil
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, shouldSelectItem item: Any) -> Bool {
+      item is Item
+    }
+
+    func outlineViewSelectionDidChange(_ notification: Notification) {
+      guard !suppressSelection, let outline = notification.object as? NSOutlineView,
+        outline.selectedRow >= 0, let item = outline.item(atRow: outline.selectedRow) as? Item else { return }
+      selectedDirectoryID = item.flowID == nil ? item.id : nil
+      if parent.selectedID != item.flowID { parent.selectedID = item.flowID }
+    }
+
+    func outlineViewItemDidExpand(_ notification: Notification) {
+      guard !restoring, let item = notification.userInfo?["NSObject"] as? Item else { return }
+      expandedIDs.insert(item.id)
+    }
+
+    func outlineViewItemDidCollapse(_ notification: Notification) {
+      guard !restoring, let item = notification.userInfo?["NSObject"] as? Item else { return }
+      expandedIDs.remove(item.id)
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
+      guard let item = item as? Item else { return nil }
+      let identifier = NSUserInterfaceItemIdentifier("url-tree-cell")
+      let cell: RequestCellView
+      if let reused = outlineView.makeView(withIdentifier: identifier, owner: self) as? RequestCellView {
+        cell = reused
+      } else {
+        cell = RequestCellView()
+        cell.identifier = identifier
+        let icon = NSImageView()
+        let text = NSTextField(labelWithString: "")
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        text.translatesAutoresizingMaskIntoConstraints = false
+        text.lineBreakMode = .byTruncatingTail
+        text.maximumNumberOfLines = 1
+        cell.addSubview(icon)
+        cell.addSubview(text)
+        cell.imageView = icon
+        cell.textField = text
+        NSLayoutConstraint.activate([
+          icon.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2),
+          icon.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+          icon.widthAnchor.constraint(equalToConstant: 14),
+          icon.heightAnchor.constraint(equalToConstant: 14),
+          text.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 3),
+          text.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -3),
+          text.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+        ])
+      }
+      let leaf = item.flowID != nil
+      cell.textField?.font = leaf ? .monospacedSystemFont(ofSize: 11, weight: .regular) : .systemFont(ofSize: 12)
+      cell.textField?.stringValue = TextPreview.make(item.title, maxBytes: 512, lineBytes: 512, maxLines: 1).text
+      cell.textField?.textColor = .labelColor
+      configureStatus(cell, item: item)
+      return cell
+    }
+
+    private func configureStatus(_ cell: RequestCellView, item: Item) {
+      let state = item.flowID.map { parent.requestStates[$0] ?? .complete }
+      let symbol: String
+      switch state {
+      case .receiving: symbol = "arrow.down.circle"
+      case .failed: symbol = "exclamationmark.circle.fill"
+      case .complete: symbol = "doc.text"
+      case nil: symbol = item.id.hasPrefix("origin:") ? "globe" : "folder.fill"
+      }
+      cell.requestState = state
+      cell.imageView?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: state?.description)
+      cell.toolTip = (item.url ?? item.title) + (state.map { "\n状态：" + $0.description } ?? "")
+      cell.setAccessibilityHelp(state?.description)
+      cell.updateTint()
+    }
+
+    final class RequestCellView: NSTableCellView {
+      var requestState: RequestVisualState?
+      override var backgroundStyle: NSView.BackgroundStyle {
+        didSet { updateTint() }
+      }
+      func updateTint() {
+        guard backgroundStyle != .emphasized else {
+          imageView?.contentTintColor = .white
+          return
+        }
+        switch requestState {
+        case .failed: imageView?.contentTintColor = .systemRed
+        case .receiving: imageView?.contentTintColor = .systemOrange
+        case .complete: imageView?.contentTintColor = .secondaryLabelColor
+        case nil: imageView?.contentTintColor = .systemBlue
+        }
+      }
+    }
+  }
+}
