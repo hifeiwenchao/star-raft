@@ -20,14 +20,16 @@ public struct EventStreamDecoder {
   public mutating func append(_ data: Data) throws -> [CaptureStreamRecord] {
     buffer.append(data)
     var records: [CaptureStreamRecord] = []
+    var lineStart = buffer.startIndex
+    var searchStart = buffer.index(buffer.startIndex, offsetBy: scanned)
     while let newline = buffer.range(
-      of: Data([10]), in: buffer.index(buffer.startIndex, offsetBy: scanned)..<buffer.endIndex
+      of: Data([10]), in: searchStart..<buffer.endIndex
     )?.lowerBound {
-      let size = buffer.distance(from: buffer.startIndex, to: newline)
+      let size = buffer.distance(from: lineStart, to: newline)
       guard size <= maximumLine else { throw Failure.lineTooLarge }
-      let line = Data(buffer[..<newline])
-      buffer.removeSubrange(...newline)
-      scanned = 0
+      let line = Data(buffer[lineStart..<newline])
+      lineStart = buffer.index(after: newline)
+      searchStart = lineStart
       guard !line.isEmpty else { continue }
       if let event = try? decoder.decode(CaptureEvent.self, from: line) {
         records.append(.event(event))
@@ -35,6 +37,9 @@ public struct EventStreamDecoder {
         records.append(.diagnostic(line))
       }
     }
+    // Compact once per pipe chunk: removing every line's prefix repeatedly
+    // moves the remaining chunk and makes batched input quadratic.
+    buffer.removeSubrange(buffer.startIndex..<lineStart)
     guard buffer.count <= maximumLine else { throw Failure.lineTooLarge }
     scanned = buffer.count
     return records

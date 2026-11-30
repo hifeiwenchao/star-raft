@@ -150,4 +150,41 @@ final class SocketCaptureTests: XCTestCase {
     store.apply(.init(type: "request", flow: .fixture(id: "fourth")))
     XCTAssertEqual(store.retainedSocketBytes, 0)
   }
+
+  func testSocketByteAccountingSurvivesImportUpdatesEvictionAndIDReuse() {
+    let sample = message("sample")
+    let store = FlowStore(maxCount: 1, maxSocketMessages: 2,
+      maxSocketBytesPerFlow: sample.retainedBytes * 3,
+      maxRetainedSocketBytes: sample.retainedBytes * 3)
+    func checkBytes() {
+      XCTAssertEqual(store.retainedSocketBytes,
+        store.flows.flatMap { $0.socketMessages ?? [] }.reduce(0) { $0 + $1.retainedBytes })
+    }
+    var imported = CaptureFlow.fixture(id: "reused")
+    imported.socketMessages = [sample]
+    store.apply(.init(type: "request", flow: imported))
+    checkBytes()
+    // An incoming snapshot must not replace incrementally retained messages.
+    imported.socketMessages = [message("ignored", String(repeating: "x", count: 1000))]
+    store.apply(.init(type: "update", flow: imported))
+    XCTAssertEqual(store.flows[0].socketMessages?.map(\.id), ["sample"])
+    checkBytes()
+    for id in ["second", "third", "fourth"] {
+      store.apply(.init(type: "webSocketMessage", flowID: "reused", socketMessage: message(id)))
+      checkBytes()
+    }
+    store.apply(.init(type: "request", flow: .fixture(id: "replacement")))
+    checkBytes()
+    store.apply(.init(type: "request", flow: .fixture(id: "reused")))
+    // A snapshot can introduce messages when the previous flow had none.
+    imported.socketMessages = [sample]
+    store.apply(.init(type: "update", flow: imported))
+    checkBytes()
+    XCTAssertEqual(store.retainedSocketBytes, sample.retainedBytes)
+    store.clear()
+    store.apply(.init(type: "request", flow: .fixture(id: "reused")))
+    store.apply(.init(type: "webSocketMessage", flowID: "reused", socketMessage: sample))
+    checkBytes()
+    XCTAssertEqual(store.retainedSocketBytes, sample.retainedBytes)
+  }
 }

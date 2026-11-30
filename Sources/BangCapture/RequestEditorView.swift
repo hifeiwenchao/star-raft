@@ -17,10 +17,11 @@ struct RequestEditorView: View {
   }
 
   var body: some View {
+    let validationError = fields.validationError
     VStack(alignment: .leading, spacing: 14) {
       Text(title).font(.title2.bold())
       RequestDraftEditor(fields: $fields)
-      if let error = fields.validationError {
+      if let error = validationError {
         Text(error).foregroundStyle(.red).font(.callout).textSelection(.enabled)
       }
       Text("请求将通过当前星舟代理发送，使用当前映射和断点规则。发送可能改变服务器数据。")
@@ -34,7 +35,7 @@ struct RequestEditorView: View {
           dismiss()
         }
         .buttonStyle(.borderedProminent)
-        .disabled(fields.validationError != nil)
+        .disabled(validationError != nil)
       }
     }
     .padding(20)

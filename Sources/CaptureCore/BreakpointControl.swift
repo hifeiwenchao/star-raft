@@ -32,7 +32,7 @@ public struct BreakpointCommand: Encodable, Sendable {
   public init(action: String, request: RequestDraft? = nil, response: ResponseDraft? = nil) {
     self.action = action; self.request = request; self.response = response
   }
-  public func data() throws -> Data {
+  public func validate() throws {
     guard ["continue", "abort"].contains(action), !(request != nil && response != nil),
       action != "abort" || (request == nil && response == nil) else { throw validationError("无效的断点操作。") }
     try request?.validate(); try response?.validate()
@@ -44,6 +44,9 @@ public struct BreakpointCommand: Encodable, Sendable {
         throw validationError("断点请求头仅支持 Latin-1 字符；其他字符请先编码。")
       }
     }
+  }
+  public func data() throws -> Data {
+    try validate()
     return try JSONEncoder().encode(self)
   }
 }

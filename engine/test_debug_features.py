@@ -30,12 +30,12 @@ class DebugTests(unittest.IsolatedAsyncioTestCase):
             path.write_bytes(b'\x89PNG\0\xff')
             addon, _ = self.make({'localMappings':[{'id':'l','fromURL':'https://example.com/*','filePath':str(path)}]})
             flow = tflow.tflow(); flow.request = http.Request.make('GET','https://example.com/a')
-            addon.requestheaders(flow)
+            await addon.requestheaders(flow)
             self.assertEqual(flow.response.content, path.read_bytes())
             self.assertEqual(flow.response.headers['Content-Type'], 'image/png')
             path.unlink()
             flow = tflow.tflow(); flow.request = http.Request.make('GET','https://example.com/a')
-            addon.requestheaders(flow)
+            await addon.requestheaders(flow)
             self.assertEqual(flow.response.status_code, 502)
 
     async def test_request_and_response_edit_command(self):
@@ -83,14 +83,14 @@ class DebugTests(unittest.IsolatedAsyncioTestCase):
                      'localMappings':[{'id':'l','fromURL':'https://example.com/*','filePath':str(path)}]}
             addon,_=self.make(value)
             flow=tflow.tflow(); flow.request=http.Request.make('HEAD','https://example.com/a')
-            addon.requestheaders(flow)
+            await addon.requestheaders(flow)
             self.assertEqual(flow.request.url,'https://example.com/a')
             self.assertEqual(flow.response.raw_content,b'')
             self.assertEqual(flow.response.headers['Content-Length'],'5')
             value['localMappings'][0]['statusCode']=204
             addon,_=self.make(value)
             flow=tflow.tflow(); flow.request=http.Request.make('GET','https://example.com/a')
-            addon.requestheaders(flow)
+            await addon.requestheaders(flow)
             self.assertEqual(flow.response.raw_content,b'')
 
     async def test_breakpoint_timeout_and_invalid_edit_are_safe(self):

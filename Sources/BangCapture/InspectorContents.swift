@@ -142,7 +142,7 @@ private struct MessageInspector: View {
   }
   private var mode: MessageTab { selectedTab == .jsonText ? .json : selectedTab }
   private var current: PreparedMessage? {
-    guard let cached = cache[mode], cached.source.flowID == flow.id else { return nil }
+    guard let cached = cache[mode], cached.source == source else { return nil }
     return cached.value
   }
   private var paneID: String { flow.id + (isRequest ? ":request:" : ":response:") + selectedTab.rawValue }
@@ -217,13 +217,16 @@ private struct MessageInspector: View {
     .task(id: PreparationKey(source: source, mode: mode)) {
       let capturedSource = source
       let capturedMode = mode
+      // Cached representations must not keep a previous streaming prefix or a
+      // body released by the retention budget alive, including on header tabs.
+      cache = cache.filter { $0.value.source == capturedSource }
       guard [.json, .hex, .raw].contains(capturedMode) else { preparing = false; return }
       if cache[capturedMode]?.source == capturedSource { preparing = false; return }
       preparing = true
       let worker = Task.detached(priority: .utility) { Self.prepare(capturedSource, mode: capturedMode) }
       let result = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
       guard !Task.isCancelled else { return }
-      cache = cache.filter { $0.value.source.flowID == capturedSource.flowID }
+      cache = cache.filter { $0.value.source == capturedSource }
       cache[capturedMode] = CachedMessage(source: capturedSource, value: result)
       preparing = false
     }

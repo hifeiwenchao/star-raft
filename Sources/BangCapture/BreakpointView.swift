@@ -39,6 +39,7 @@ private struct BreakpointEditor: View {
   @State private var preparationError: String?
 
   var body: some View {
+    let validationError = self.validationError
     VStack(alignment: .leading, spacing: 10) {
       Text(pending.flow.effectiveURL).font(.caption).textSelection(.enabled).lineLimit(2)
       if pending.stage == "response" {
@@ -108,7 +109,7 @@ private struct BreakpointEditor: View {
       let draft = try fields.makeDraft()
       let command = pending.stage == "request" ? BreakpointCommand(action: "continue", request: draft)
         : BreakpointCommand(action: "continue", response: .init(statusCode: Int(statusCode) ?? 200, headers: draft.headers, bodyBase64: draft.bodyBase64))
-      _ = try command.data()
+      try command.validate()
       return nil
     } catch { return error.localizedDescription }
   }

@@ -103,6 +103,7 @@ final class AppStore: ObservableObject {
   @Published private(set) var urlTree: [FlowURLNode] = []
   @Published private(set) var allURLNodeIDs: Set<String> = []
   @Published var pendingMapping: URLMappingRule?
+  @Published var pendingLocalMapping: LocalMappingRule?
   @Published var pendingExclusion: CaptureLocationRule?
   @Published var pendingInclusion: CaptureLocationRule?
   @Published var requestToEdit: RequestDraft?
@@ -120,11 +121,11 @@ final class AppStore: ObservableObject {
   private struct TreeIdentity: Equatable { let id: String; let url: String }
   private var sessionTreeIdentity: [TreeIdentity] = []
   private var filteredTreeIdentity: [TreeIdentity] = []
-  @Published private var sessionRevision: UInt64 = 0
-  @Published private var savedRevision: UInt64 = 0
+  private var sessionRevision: UInt64 = 0 { didSet { updateSessionDirtyState() } }
+  private var savedRevision: UInt64 = 0 { didSet { updateSessionDirtyState() } }
   @Published private(set) var sessionFileURL: URL?
   @Published private(set) var recentSessionURLs: [URL] = (UserDefaults.standard.stringArray(forKey: "recentSessionPaths") ?? []).prefix(10).map { URL(fileURLWithPath: $0) }
-  var hasUnsavedSessionChanges: Bool { sessionRevision != savedRevision }
+  @Published private(set) var hasUnsavedSessionChanges = false
   @Published private(set) var proxySettingsLoadMessage = "引擎未运行；规则将在开始抓包时加载。"
   private var expectedSettingsDigest: String?
   private var proxyMonitorTask: Task<Void, Never>?
@@ -279,6 +280,10 @@ final class AppStore: ObservableObject {
   }
 
   var selectedFlow: CaptureFlow? { flows.first { $0.id == selectedID } }
+  private func updateSessionDirtyState() {
+    let changed = sessionRevision != savedRevision
+    if hasUnsavedSessionChanges != changed { hasUnsavedSessionChanges = changed }
+  }
   private func finishOpenSockets(reason: String) {
     if flowStore.flows.contains(where: { $0.webSocket?.state == "open" }) {
       flowStore.finishOpenSockets(reason: reason)

@@ -36,7 +36,10 @@ final class BreakpointControlTests: XCTestCase {
       BreakpointCommand(action: "continue", response: ResponseDraft(statusCode: 199, headers: [], bodyBase64: nil)),
       BreakpointCommand(action: "continue", response: ResponseDraft(statusCode: 200, headers: [.init(name: "X", value: "a\r\nb")], bodyBase64: nil)),
       BreakpointCommand(action: "continue", response: ResponseDraft(statusCode: 200, headers: [], bodyBase64: "invalid!"))
-    ] { XCTAssertThrowsError(try command.data()) }
+    ] {
+      XCTAssertThrowsError(try command.validate())
+      XCTAssertThrowsError(try command.data())
+    }
     XCTAssertNoThrow(try BreakpointCommand(action: "abort").data())
     XCTAssertNoThrow(try BreakpointCommand(action: "continue").data())
   }
@@ -66,12 +69,31 @@ final class BreakpointControlTests: XCTestCase {
       ResponseDraft(statusCode: 200, headers: [], bodyBase64: oversized),
       ResponseDraft(statusCode: 200, headers: tooManyHeaders, bodyBase64: nil),
       ResponseDraft(statusCode: 200, headers: [.init(name: "X", value: "中文")], bodyBase64: nil)
-    ] { XCTAssertThrowsError(try BreakpointCommand(action: "continue", response: response).data()) }
+    ] {
+      let command = BreakpointCommand(action: "continue", response: response)
+      XCTAssertThrowsError(try command.validate())
+      XCTAssertThrowsError(try command.data())
+    }
     for request in [
       RequestDraft(method: "POST", url: "https://example.com/", bodyBase64: oversized),
       RequestDraft(method: "GET", url: "https://example.com/", headers: tooManyHeaders),
       RequestDraft(method: "GET", url: "https://example.com/中文"),
       RequestDraft(method: "GET", url: "https://example.com/", headers: [.init(name: "X", value: "中文")])
-    ] { XCTAssertThrowsError(try BreakpointCommand(action: "continue", request: request).data()) }
+    ] {
+      let command = BreakpointCommand(action: "continue", request: request)
+      XCTAssertThrowsError(try command.validate())
+      XCTAssertThrowsError(try command.data())
+    }
+  }
+
+  func testCommandValidationAcceptsMaximumBodyWithoutChangingIt() throws {
+    let body = Data(repeating: 255, count: 1_048_576).base64EncodedString()
+    for command in [
+      BreakpointCommand(action: "continue", request: RequestDraft(method: "POST", url: "https://example.com/", bodyBase64: body)),
+      BreakpointCommand(action: "continue", response: ResponseDraft(statusCode: 200, headers: [], bodyBase64: body))
+    ] {
+      XCTAssertNoThrow(try command.validate())
+      XCTAssertEqual(command.request?.bodyBase64 ?? command.response?.bodyBase64, body)
+    }
   }
 }

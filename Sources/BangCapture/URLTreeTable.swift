@@ -13,11 +13,14 @@ struct URLTreeTable: NSViewRepresentable {
   var onExclude: ((String) -> Void)? = nil
   var onMapDirectory: ((String) -> Void)? = nil
   var onRecording: ((String, Bool) -> Void)? = nil
+  var onMapLocal: ((String) -> Void)? = nil
+  var onThrottle: (() -> Void)? = nil
 
   init(nodes: [FlowURLNode], selectedID: Binding<String?>, followLatest: Binding<Bool> = .constant(false),
     requestStates: [String: RequestVisualState] = [:], liveNodeIDs: Set<String>? = nil, latestFlowID: String? = nil,
     onMap: ((String) -> Void)? = nil, onExclude: ((String) -> Void)? = nil,
-    onMapDirectory: ((String) -> Void)? = nil, onRecording: ((String, Bool) -> Void)? = nil) {
+    onMapDirectory: ((String) -> Void)? = nil, onRecording: ((String, Bool) -> Void)? = nil,
+    onMapLocal: ((String) -> Void)? = nil, onThrottle: (() -> Void)? = nil) {
     self.nodes = nodes
     _selectedID = selectedID
     _followLatest = followLatest
@@ -28,6 +31,8 @@ struct URLTreeTable: NSViewRepresentable {
     self.onExclude = onExclude
     self.onMapDirectory = onMapDirectory
     self.onRecording = onRecording
+    self.onMapLocal = onMapLocal
+    self.onThrottle = onThrottle
   }
 
   func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
@@ -361,30 +366,33 @@ struct URLTreeTable: NSViewRepresentable {
       menu.removeAllItems()
       guard let outline, outline.clickedRow >= 0,
         let item = outline.item(atRow: outline.clickedRow) as? Item else { return }
-      if let source = item.directoryMappingURL {
-        let entry = NSMenuItem(title: "映射此目录…", action: #selector(mapDirectory(_:)), keyEquivalent: "")
-        entry.target = self
-        entry.representedObject = source
-        entry.isEnabled = parent.onMapDirectory != nil
-        menu.addItem(entry)
-        addRecordingItems(to: menu, source: source)
-        return
-      }
-      guard let flowID = item.flowID else { return }
+      guard let source = item.flowID ?? item.directoryMappingURL else { return }
+      let remoteAction = item.flowID == nil ? #selector(mapDirectory(_:)) : #selector(mapRequest(_:))
+      let canMapRemote = item.flowID == nil ? parent.onMapDirectory != nil : parent.onMap != nil
       for (title, action, enabled) in [
-        ("为此请求添加映射…", #selector(mapRequest(_:)), parent.onMap != nil),
+        ("Map Local · 本地映射…", #selector(mapLocal(_:)), parent.onMapLocal != nil),
+        ("Map Remote · 远程映射…", remoteAction, canMapRemote),
       ] {
         let entry = NSMenuItem(title: title, action: action, keyEquivalent: "")
         entry.target = self
-        entry.representedObject = flowID
+        entry.representedObject = source
         entry.isEnabled = enabled
         menu.addItem(entry)
       }
-      addRecordingItems(to: menu, source: flowID)
+      let recording = NSMenuItem(title: "Recording · 录制规则", action: nil, keyEquivalent: "")
+      let recordingMenu = NSMenu()
+      recordingMenu.autoenablesItems = false
+      addRecordingItems(to: recordingMenu, source: source)
+      recording.submenu = recordingMenu
+      recording.isEnabled = parent.onRecording != nil
+      menu.addItem(recording)
+      let throttle = NSMenuItem(title: "Throttle · 全局弱网…", action: #selector(configureThrottle(_:)), keyEquivalent: "")
+      throttle.target = self
+      throttle.isEnabled = parent.onThrottle != nil
+      menu.addItem(throttle)
     }
 
     private func addRecordingItems(to menu: NSMenu, source: String) {
-      menu.addItem(.separator())
       for (title, action) in [
         ("加入 Recording 包含规则…", #selector(includeRecording(_:))),
         ("加入 Recording 排除规则…", #selector(excludeRecording(_:))),
@@ -395,6 +403,12 @@ struct URLTreeTable: NSViewRepresentable {
         entry.isEnabled = parent.onRecording != nil
         menu.addItem(entry)
       }
+    }
+    @objc private func mapLocal(_ sender: NSMenuItem) {
+      if let source = sender.representedObject as? String { parent.onMapLocal?(source) }
+    }
+    @objc private func configureThrottle(_ sender: NSMenuItem) {
+      parent.onThrottle?()
     }
     @objc private func includeRecording(_ sender: NSMenuItem) {
       if let source = sender.representedObject as? String { parent.onRecording?(source, true) }

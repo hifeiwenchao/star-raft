@@ -244,3 +244,16 @@ Swift消息模型optional兼容旧会话，按flowID增量合并，普通snapsho
 - 新增scripts/integration_debug.py验证实际MapLocal/双阶段编辑/带宽/延迟/并发/WS；integration_replay.py验证Swift重发精确二进制和重复/空头、HTTPS当前CA、HEAD、禁止重定向、屏蔽个人curlrc及取消；integration_debug_app.py验证真实AppStore/ReplayClient/CaptureEngine事件与原子命令往返，改目标服务/路径/Host/请求正文，改响应状态与正文、确认后清队列、重复动作保护、终止请求不达上游及控制目录清理。测试AppStore仅配置目录和偏好域替换为隔离目录，未修改业务逻辑。
 - 原生渲染检查840×550规则面板、Map Local/断点/弱网页与本地映射编辑器；840×680请求编辑和请求/响应断点编辑界面均无裁切。未操作真实用户代理/CA/正在运行的应用或真实业务服务。
 - release应用已生成dist/星舟.app，codesign严格验证和包内引擎与源码一致性检查通过。
+
+## 2026-11-30 左侧节点统一调试右键菜单
+
+- 域名/目录/请求节点统一提供Map Local、Map Remote、Recording包含/排除子菜单及Throttle全局弱网；明确弱网作用范围，右键配置不立即修改已生效规则。
+- Map Local带入叶请求原始URL或反推目录来源并打开文件编辑器；Map Remote强制打开正确页签；Recording保留原始域名/目录语义。映射后域名节点只涉及单个原始来源时，即使路径前缀不同也可还原来源域名。
+- 隔离NSOutlineView+NSMenu原生验证：域名/目录/叶子，所有菜单及子菜单performAction路由正确；旧选中项与右击目标不同时仍使用右击目标；缺失回调禁用、空白区域无菜单。
+- 隔离AppStore验证Map Local原始URL/映射目录/映射域名、Map Remote页签与来源、Recording包含排除、Throttle全局设置、所有快捷操作保持规则未保存不生效。
+
+## 2026-11-30 性能复查与实测修复
+
+- 性能样本、负载说明、优化前后和取舍见docs/PERFORMANCE.md。修复批量事件逐行搬移、WS历史字节数重算、逐事件发布界面修订号、Map Local同步文件读取、断点finalizer残留、旧正文详情缓存及重复编辑验证。
+- Swift117项、Python57项全部通过；严格Swift构建、引擎生命周期、HTTP/HTTPS/SSE、WS/WSS/MQTT、断点/映射/弱网与真实AppStore重发控制链路通过。隔离AppStore受控10,000事件样本确认额外发布10,000→0，随后批量仍发布数据；保存/修改/清空的未保存标记切换正确。
+- 普通会话/正文/消息预算保持；消息字节缓存随淘汰和清空移除，不按历史流量无限增长。未修改用户系统代理、CA信任或真实抓包会话。

@@ -129,7 +129,7 @@ struct DebugSettingsPages: View {
   }
 }
 
-private struct LocalMappingEditor: View {
+struct LocalMappingEditor: View {
   @Environment(\.dismiss) private var dismiss
   @State var rule: LocalMappingRule
   let onSave: (LocalMappingRule) -> Void

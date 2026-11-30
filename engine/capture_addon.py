@@ -642,6 +642,7 @@ class CaptureAddon:
         self.command_directory = Path(directory) if directory else None
         self.pending_breakpoints = set()
         self.breakpoint_buffers = set()
+        self._breakpoint_finalizers = {}
         self.breakpoint_timeout = 120
         self._original_handle_connection = None
         if body_budget is None:
@@ -668,9 +669,19 @@ class CaptureAddon:
         if not certificate:
             for mapping in settings.local_mappings:
                 if mapping.source.matches(original_url):
-                    flow.response = mapping.response(request.method)
                     flow.metadata["capture_local"] = True
-                    break
+                    return self._local_requestheaders(flow, mapping, settings)
+        self._finish_requestheaders(flow, settings, certificate)
+
+    async def _local_requestheaders(self, flow, mapping, settings):
+        # Local files can live on slow/network volumes. Await their bounded read
+        # without blocking every other connection on mitmproxy's event loop.
+        flow.response = await asyncio.to_thread(mapping.response, flow.request.method)
+        self._finish_requestheaders(flow, settings, False)
+
+    def _finish_requestheaders(self, flow, settings, certificate):
+        request = flow.request
+        original_url = flow.metadata["capture_original"]["url"]
         if not certificate and not flow.metadata.get("capture_local") and settings.mapping_enabled:
             for mapping in settings.mappings:
                 target = mapping.rewrite(original_url)
@@ -700,7 +711,8 @@ class CaptureAddon:
             key = (flow.id, side)
             if len(self.breakpoint_buffers) < 32:
                 self.breakpoint_buffers.add(key)
-                weakref.finalize(flow, self.breakpoint_buffers.discard, key)
+                self._breakpoint_finalizers[key] = weakref.finalize(
+                    flow, self._release_breakpoint_buffer, key)
                 getattr(flow, side).stream = False
                 return
             flow.metadata["capture_break_" + side] = False
@@ -717,6 +729,12 @@ class CaptureAddon:
                                   lambda: self._emit("update", flow), budget=self.body_budget)
         flow.metadata["capture_" + side] = collector
         message.stream = collector
+
+    def _release_breakpoint_buffer(self, key):
+        self.breakpoint_buffers.discard(key)
+        finalizer = self._breakpoint_finalizers.pop(key, None)
+        if finalizer:
+            finalizer.detach()
 
     def running(self):
         # mitmproxy invokes running after proxyserver setup_servers has bound sockets.
@@ -767,6 +785,8 @@ class CaptureAddon:
         ConnectionHandler.handle_connection = paced
 
     def done(self):
+        for key in list(self._breakpoint_finalizers):
+            self._release_breakpoint_buffer(key)
         if self._original_handle_connection:
             from mitmproxy.proxy.server import ConnectionHandler
             ConnectionHandler.handle_connection = self._original_handle_connection
@@ -789,7 +809,7 @@ class CaptureAddon:
         self._request_complete(flow)
 
     def _request_complete(self, flow):
-        self.breakpoint_buffers.discard((flow.id, "request"))
+        self._release_breakpoint_buffer((flow.id, "request"))
         self._capture_buffered(flow, "request")
         if self._records(flow):
             self._complete(flow, "request")
@@ -805,7 +825,7 @@ class CaptureAddon:
         self._response_complete(flow)
 
     def _response_complete(self, flow):
-        self.breakpoint_buffers.discard((flow.id, "response"))
+        self._release_breakpoint_buffer((flow.id, "response"))
         self._capture_buffered(flow, "response")
         if self._records(flow):
             self._complete(flow, "response")
@@ -965,8 +985,8 @@ class CaptureAddon:
             flow.metadata["capture_mapped_url"] = candidate.url
 
     def error(self, flow):
-        self.breakpoint_buffers.discard((flow.id, "request"))
-        self.breakpoint_buffers.discard((flow.id, "response"))
+        self._release_breakpoint_buffer((flow.id, "request"))
+        self._release_breakpoint_buffer((flow.id, "response"))
         if self._records(flow):
             self._complete(flow, "request", interrupted=True)
             self._complete(flow, "response", interrupted=True)

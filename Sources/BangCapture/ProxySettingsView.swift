@@ -12,6 +12,7 @@ struct ProxySettingsView: View {
   @State private var selectedMapping: String?
   @State private var selectedLocation: String?
   @State private var mappingEditor: URLMappingRule?
+  @State private var localMappingEditor: LocalMappingRule?
   @State private var locationEditor: CaptureLocationRule?
   @State private var editingInclude = true
   @State private var error: String?
@@ -64,8 +65,14 @@ struct ProxySettingsView: View {
       draft = store.proxySettings
       page = store.proxySettingsPage
       if let rule = store.pendingMapping {
+        page = 0
         mappingEditor = rule
         store.pendingMapping = nil
+      }
+      if let rule = store.pendingLocalMapping {
+        page = 2
+        localMappingEditor = rule
+        store.pendingLocalMapping = nil
       }
       if let rule = store.pendingExclusion {
         page = 1
@@ -92,6 +99,13 @@ struct ProxySettingsView: View {
           draft.mappings.insert(draft.mappings.remove(at: index), at: 0)
         }
         selectedMapping = updated.id
+      }
+    }
+    .sheet(item: $localMappingEditor) { rule in
+      LocalMappingEditor(rule: rule) { updated in
+        if let index = draft.localMappings.firstIndex(where: { $0.id == updated.id }) {
+          draft.localMappings[index] = updated
+        } else { draft.localMappings.append(updated) }
       }
     }
     .sheet(item: $locationEditor) { rule in

@@ -144,6 +144,7 @@ public final class FlowStore {
   private let maxSocketMessages: Int
   private let maxSocketBytesPerFlow: Int
   private let maxRetainedSocketBytes: Int
+  private var socketBytesByFlow: [String: Int] = [:]
 
   public init(maxCount: Int = 2000, maxRetainedBodyBytes: Int = 64 * 1024 * 1024,
     maxSocketMessages: Int = 500, maxSocketBytesPerFlow: Int = 4 * 1024 * 1024,
@@ -159,6 +160,7 @@ public final class FlowStore {
     flows.removeAll()
     retainedBodyBytes = 0
     retainedSocketBytes = 0
+    socketBytesByFlow.removeAll()
     evictedOpenSocketCount = 0
     unretainedRequestCount = 0
   }
@@ -181,6 +183,7 @@ public final class FlowStore {
       if flows[index].socketMessages == nil { flows[index].socketMessages = [] }
       flows[index].socketMessages?.append(message)
       retainedSocketBytes += message.retainedBytes
+      socketBytesByFlow[id, default: 0] += message.retainedBytes
       enforceSocketBudget(at: index)
       return
     }
@@ -193,9 +196,12 @@ public final class FlowStore {
       merged.socketMessages = flows[index].socketMessages ?? incoming.socketMessages
       merged.socketDroppedMessages = flows[index].socketDroppedMessages ?? incoming.socketDroppedMessages
       merged.webSocket = incoming.webSocket ?? flows[index].webSocket
-      retainedSocketBytes -= socketBytes(flows[index])
+      let previousSocketBytes = socketBytesByFlow[incoming.id] ?? 0
+      let mergedSocketBytes = flows[index].socketMessages != nil
+        ? previousSocketBytes : socketBytes(merged)
       flows[index] = merged
-      retainedSocketBytes += socketBytes(merged)
+      socketBytesByFlow[incoming.id] = mergedSocketBytes
+      retainedSocketBytes += mergedSocketBytes - previousSocketBytes
       retainedBodyBytes += bodyBytes(incoming)
       enforceSocketBudget(at: index)
     } else if event.type == "request" {
@@ -203,7 +209,9 @@ public final class FlowStore {
       // creates rows, so clear/eviction need no ever-growing ID tombstones.
       flows.append(incoming)
       retainedBodyBytes += bodyBytes(incoming)
-      retainedSocketBytes += socketBytes(incoming)
+      let incomingSocketBytes = socketBytes(incoming)
+      socketBytesByFlow[incoming.id] = incomingSocketBytes
+      retainedSocketBytes += incomingSocketBytes
       while flows.count > maxCount {
         // Preserve live message destinations while ordinary/closed rows can be
         // discarded. A store containing only open sockets still stays bounded.
@@ -213,7 +221,7 @@ public final class FlowStore {
           unretainedRequestCount += 1
         }
         retainedBodyBytes -= bodyBytes(removed)
-        retainedSocketBytes -= socketBytes(removed)
+        retainedSocketBytes -= socketBytesByFlow.removeValue(forKey: removed.id) ?? 0
         if removed.webSocket?.state == "open", evictedOpenSocketCount < Int.max {
           evictedOpenSocketCount += 1
         }
@@ -233,12 +241,13 @@ public final class FlowStore {
   private func dropOldestSocket(at index: Int) {
     guard let first = flows[index].socketMessages?.first else { return }
     retainedSocketBytes -= first.retainedBytes
+    socketBytesByFlow[flows[index].id, default: 0] -= first.retainedBytes
     flows[index].socketMessages?.removeFirst()
     let previous = flows[index].socketDroppedMessages ?? 0
     flows[index].socketDroppedMessages = previous < Int.max ? previous + 1 : Int.max
   }
   private func enforceSocketBudget(at index: Int) {
-    var bytes = socketBytes(flows[index])
+    var bytes = socketBytesByFlow[flows[index].id] ?? 0
     while let first = flows[index].socketMessages?.first,
       (flows[index].socketMessages?.count ?? 0) > maxSocketMessages || bytes > maxSocketBytesPerFlow {
       bytes -= first.retainedBytes

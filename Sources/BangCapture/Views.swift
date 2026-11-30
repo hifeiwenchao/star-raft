@@ -27,7 +27,8 @@ struct ContentView: View {
             followLatest: $store.followLatest,
             requestStates: Dictionary(uniqueKeysWithValues: store.flows.map { ($0.id, RequestVisualState(flow: $0)) }),
             liveNodeIDs: store.allURLNodeIDs, latestFlowID: store.filteredFlows.last?.id, onMap: store.prepareMapping, onExclude: store.prepareExclusion,
-            onMapDirectory: store.prepareDirectoryMapping, onRecording: { store.prepareRecording($0, include: $1) })
+            onMapDirectory: store.prepareDirectoryMapping, onRecording: { store.prepareRecording($0, include: $1) },
+            onMapLocal: store.prepareLocalMapping, onThrottle: store.prepareThrottle)
         }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
         Divider()

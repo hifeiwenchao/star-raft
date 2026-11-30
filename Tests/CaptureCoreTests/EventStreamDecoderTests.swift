@@ -32,4 +32,18 @@ final class EventStreamDecoderTests: XCTestCase {
     var terminated = EventStreamDecoder(maximumLine: 4)
     XCTAssertThrowsError(try terminated.append(Data("12345\n".utf8)))
   }
+
+  func testBatchedLinesLeaveOnlyIncompleteTailForNextAppend() throws {
+    var decoder = EventStreamDecoder(maximumLine: 32)
+    let records = try decoder.append(Data((String(repeating: "\n{\"type\":\"ready\"}\n", count: 2000) + "{\"type\":\"").utf8))
+    XCTAssertEqual(records.count, 2000)
+    for record in records {
+      guard case .event(let event) = record else { return XCTFail("missing event") }
+      XCTAssertEqual(event.type, "ready")
+    }
+    let tail = try decoder.append(Data("请求\"}\n".utf8))
+    XCTAssertEqual(tail.count, 1)
+    guard case .event(let event) = tail.first else { return XCTFail("missing tail") }
+    XCTAssertEqual(event.type, "请求")
+  }
 }
