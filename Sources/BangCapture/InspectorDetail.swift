@@ -14,6 +14,11 @@ struct FlowDetail: View {
           inspectorTab("消息", value: 2).help("WebSocket / MQTT messages")
         }
         Spacer(minLength: 8)
+        Menu("重发") {
+          Button("编辑并重发…") { store.prepareReplay(flow) }
+          Button("原样重发") { store.repeatRequest(flow) }
+        }.fixedSize().disabled(store.state != .running || store.isReplayingRequest || flow.webSocket != nil)
+          .help("通过当前代理发送新的 HTTP 请求，应用当前映射、断点和弱网规则")
         if flow.mappedURL != nil {
           Menu("复制 URL") {
             Button("原始请求地址") { store.copy(flow.url) }

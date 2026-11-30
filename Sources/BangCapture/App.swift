@@ -105,6 +105,12 @@ final class AppStore: ObservableObject {
   @Published var pendingMapping: URLMappingRule?
   @Published var pendingExclusion: CaptureLocationRule?
   @Published var pendingInclusion: CaptureLocationRule?
+  @Published var requestToEdit: RequestDraft?
+  @Published private(set) var isReplayingRequest = false
+  @Published private(set) var pendingBreakpoints: [PendingBreakpoint] = []
+  @Published private(set) var submittingBreakpoints: Set<String> = []
+  @Published var showBreakpoints = false
+  private var replayTask: Task<Void, Never>?
   @Published private(set) var isSessionBusy = false
   private static let commonMethods = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "CONNECT", "TRACE"]
   @Published private(set) var methodOptions = AppStore.commonMethods.sorted()
@@ -133,6 +139,7 @@ final class AppStore: ObservableObject {
   @Published var port: Int = UserDefaults.standard.object(forKey: "proxyPort") as? Int ?? 8080
   @Published var showConnection = false
   @Published var showProxySettings = false
+  @Published var proxySettingsPage = 0
   @Published private(set) var proxySettings = ProxySettings()
   @Published var notice: String? {
     didSet { scheduleNoticeDismissal() }
@@ -172,13 +179,34 @@ final class AppStore: ObservableObject {
     loadProxySettings()
     engine.onEvent = { [weak self] event in
       guard let self else { return }
+      if event.type == "breakpoint", let breakpoint = PendingBreakpoint(event: event) {
+        if !self.pendingBreakpoints.contains(where: { $0.id == breakpoint.id }) {
+          self.pendingBreakpoints.append(breakpoint)
+        }
+        self.flowStore.apply(.init(type: "update", flow: breakpoint.flow))
+        self.flows = self.flowStore.flows
+        self.showBreakpoints = true
+        return
+      }
+      if event.type == "breakpointEnd" {
+        self.pendingBreakpoints.removeAll { $0.id == event.breakpointID }
+        if let id = event.breakpointID { self.submittingBreakpoints.remove(id) }
+        if let message = event.message, message.contains("120") || message.contains("断开") || message.contains("closed") { self.notice = message }
+        return
+      }
+      if event.type == "breakpointError" {
+        if let id = event.breakpointID { self.submittingBreakpoints.remove(id) }
+        self.notice = "断点操作失败：" + (event.message ?? "命令被引擎拒绝。")
+        return
+      }
+      if event.type == "debugWarning" { self.notice = event.message; return }
       if event.type == "proxySettingsStatus" {
         if event.settingsLoaded == true {
           guard event.settingsDigest == self.expectedSettingsDigest else {
             self.proxySettingsLoadMessage = "引擎加载版本与当前界面规则不一致，请重新保存规则。"
             return
           }
-          self.proxySettingsLoadMessage = "引擎已加载当前规则；仅应用于新请求和新连接。"
+          self.proxySettingsLoadMessage = "引擎已加载当前规则；映射与断点作用于新请求，限速作用于连接。"
         } else {
           self.proxySettingsLoadMessage = "引擎加载失败，继续使用上次成功规则：" + (event.message ?? "未知错误")
         }
@@ -200,11 +228,15 @@ final class AppStore: ObservableObject {
     engine.onState = { [weak self] state in
       self?.state = state
       if state == .stopped {
+        self?.pendingBreakpoints = []
+        self?.submittingBreakpoints = []
         self?.proxySettingsLoadMessage = "引擎已停止；规则将在下次开始抓包时加载。"
         self?.finishOpenSockets(reason: "抓包已停止")
         if let self { self.flows = self.flowStore.flows }
         self?.notice = "代理已停止。请关闭手机的手动代理，以恢复正常联网。"
       } else if case .failed(let message) = state {
+        self?.pendingBreakpoints = []
+        self?.submittingBreakpoints = []
         self?.finishOpenSockets(reason: "抓包引擎已退出")
         if let self { self.flows = self.flowStore.flows }
         self?.notice = message
@@ -439,6 +471,8 @@ final class AppStore: ObservableObject {
       return false
     }
     await sessionTask?.value
+    replayTask?.cancel()
+    await replayTask?.value
     _ = await exportTask?.result
     _ = await bodySaveTask?.result
     _ = await socketExportTask?.result
@@ -481,6 +515,7 @@ final class AppStore: ObservableObject {
     return restored
   }
   func shutdown() {
+    replayTask?.cancel()
     startupTask?.cancel()
     engine.shutdown()
     refreshTask?.cancel()
@@ -583,6 +618,45 @@ final class AppStore: ObservableObject {
   func copy(_ value: String) {
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(value, forType: .string)
+  }
+
+  func prepareReplay(_ flow: CaptureFlow) {
+    do { requestToEdit = try RequestDraft(flow: flow) }
+    catch { notice = "无法编辑此请求：\(error.localizedDescription)" }
+  }
+
+  func repeatRequest(_ flow: CaptureFlow) {
+    do { replayRequest(try RequestDraft(flow: flow)) }
+    catch { notice = "无法重发此请求：\(error.localizedDescription)" }
+  }
+
+  func replayRequest(_ draft: RequestDraft) {
+    guard state == .running, !isReplayingRequest, !isPreparingToQuit else {
+      notice = "请先开始抓包，并等待当前重发完成。"; return
+    }
+    do { try draft.validate() } catch { notice = error.localizedDescription; return }
+    isReplayingRequest = true
+    let replayPort = port
+    let certificate = certificateDirectory.appendingPathComponent("mitmproxy-ca-cert.pem")
+    replayTask = Task { [weak self] in
+      do {
+        let status = try await ReplayClient.send(draft, port: replayPort, certificate: certificate)
+        self?.notice = "请求已重发，HTTP \(status)。新记录可在左侧查看。"
+      } catch { if !Task.isCancelled { self?.notice = "重发失败：\(error.localizedDescription)" } }
+      self?.isReplayingRequest = false
+      self?.replayTask = nil
+    }
+  }
+
+  func resolveBreakpoint(_ pending: PendingBreakpoint, command: BreakpointCommand) {
+    guard pendingBreakpoints.contains(where: { $0.id == pending.id }) else {
+      notice = "此断点已结束。"; return
+    }
+    guard !submittingBreakpoints.contains(pending.id) else { return }
+    do {
+      try engine.resolveBreakpoint(id: pending.id, command: command.data())
+      submittingBreakpoints.insert(pending.id)
+    } catch { notice = "断点操作失败：\(error.localizedDescription)" }
   }
 
   func saveSession() {

@@ -13,5 +13,6 @@
 - [x] 专属Conda环境、依赖声明/锁定、图标和.app构建脚本。
 - [x] Swift/Python/子进程/真实HTTP与HTTPS测试和独立审查。
 - [x] 实机桌面点击验证与HAR文件验证。
+- [x] Map Local 单文件响应、HTTP 编辑重发、请求/响应断点及弱网模拟；含原生布局与真实代理完整控制链路验证。
 
 交付：`dist/星舟.app`、源码、README与docs/VERIFICATION.md。实体手机实测需要用户设备参与；应用依赖本机引擎，未公证签名。

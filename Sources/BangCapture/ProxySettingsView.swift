@@ -26,12 +26,17 @@ struct ProxySettingsView: View {
         Picker("设置类别", selection: $page) {
           Text("Map Remote").tag(0)
           Text("Recording").tag(1)
-        }.pickerStyle(.segmented).frame(width: 280)
+          Text("Map Local").tag(2)
+          Text("断点").tag(3)
+          Text("弱网").tag(4)
+        }.pickerStyle(.segmented).frame(width: 570)
       }.padding(20)
       Divider()
       VStack(alignment: .leading, spacing: 12) {
-        if page == 0 { mappingsPage } else { recordingSettings }
-        Text("仅对保存后的新请求生效；录制规则匹配原始 URL，未录制的请求仍正常转发。")
+        if page == 0 { mappingsPage }
+        else if page == 1 { recordingSettings }
+        else { DebugSettingsPages(settings: $draft, page: page) }
+        Text("保存后由引擎确认加载；录制规则匹配原始 URL，未录制的请求仍正常转发。")
           .font(.caption).foregroundStyle(.secondary)
         Text(store.proxySettingsLoadMessage)
           .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
@@ -57,6 +62,7 @@ struct ProxySettingsView: View {
     .frame(width: 840, height: 550)
     .onAppear {
       draft = store.proxySettings
+      page = store.proxySettingsPage
       if let rule = store.pendingMapping {
         mappingEditor = rule
         store.pendingMapping = nil

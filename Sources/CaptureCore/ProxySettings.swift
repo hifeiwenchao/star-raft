@@ -34,15 +34,56 @@ public struct ProxySettings: Codable, Equatable, Sendable {
   public var mappings: [URLMappingRule]
   public var includes: [CaptureLocationRule]
   public var excludes: [CaptureLocationRule]
+  public var localMappings: [LocalMappingRule]
+  public var breakpoints: [BreakpointRule]
+  public var throttle: ThrottleSettings
 
-  public init(mappingEnabled: Bool = false, mappings: [URLMappingRule] = [], includes: [CaptureLocationRule] = [], excludes: [CaptureLocationRule] = []) {
+  public init(mappingEnabled: Bool = false, mappings: [URLMappingRule] = [], includes: [CaptureLocationRule] = [], excludes: [CaptureLocationRule] = [], localMappings: [LocalMappingRule] = [], breakpoints: [BreakpointRule] = [], throttle: ThrottleSettings = ThrottleSettings()) {
     self.mappingEnabled = mappingEnabled
     self.mappings = mappings
     self.includes = includes
     self.excludes = excludes
+    self.localMappings = localMappings
+    self.breakpoints = breakpoints
+    self.throttle = throttle
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case mappingEnabled, mappings, includes, excludes, localMappings, breakpoints, throttle
+  }
+
+  public init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    mappingEnabled = try c.decodeIfPresent(Bool.self, forKey: .mappingEnabled) ?? false
+    mappings = try c.decodeIfPresent([URLMappingRule].self, forKey: .mappings) ?? []
+    includes = try c.decodeIfPresent([CaptureLocationRule].self, forKey: .includes) ?? []
+    excludes = try c.decodeIfPresent([CaptureLocationRule].self, forKey: .excludes) ?? []
+    localMappings = try c.decodeIfPresent([LocalMappingRule].self, forKey: .localMappings) ?? []
+    breakpoints = try c.decodeIfPresent([BreakpointRule].self, forKey: .breakpoints) ?? []
+    throttle = try c.decodeIfPresent(ThrottleSettings.self, forKey: .throttle) ?? ThrottleSettings()
   }
 
   public func validate() throws {
+    for (index, rule) in localMappings.enumerated() {
+      let label = "第\(index + 1)条本地映射"
+      try Self.validateURL(rule.fromURL, source: true, label: label + "的来源 URL")
+      guard rule.filePath.hasPrefix("/"), !rule.filePath.contains("\0") else {
+        try Self.fail(label, "请选择本机文件的绝对路径。")
+      }
+      guard (200...599).contains(rule.statusCode) else { try Self.fail(label, "状态码必须是 200 至 599。") }
+      guard rule.contentType.unicodeScalars.allSatisfy({ $0.value >= 32 && $0.value < 127 }) else {
+        try Self.fail(label, "Content-Type 不能包含控制字符或非 ASCII 字符。")
+      }
+    }
+    for (index, rule) in breakpoints.enumerated() {
+      try Self.validateLocation(rule.location, label: "第\(index + 1)条断点位置")
+      guard rule.onRequest || rule.onResponse else { try Self.fail("第\(index + 1)条断点", "至少选择请求或响应阶段。") }
+    }
+    guard (0...60_000).contains(throttle.latencyMilliseconds),
+      (0...1_073_741_824).contains(throttle.uploadBytesPerSecond),
+      (0...1_073_741_824).contains(throttle.downloadBytesPerSecond) else {
+      try Self.fail("弱网设置", "延迟须为 0 至 60000 ms，带宽须为 0 至 1048576 KB/s（0 表示不限速）。")
+    }
     for (index, rule) in mappings.enumerated() {
       try Self.validateURL(rule.fromURL, source: true, label: "第\(index + 1)条映射的来源 URL")
       try Self.validateURL(rule.toURL, source: false, label: "第\(index + 1)条映射的目标 URL")

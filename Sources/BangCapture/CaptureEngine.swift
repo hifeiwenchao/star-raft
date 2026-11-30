@@ -20,6 +20,7 @@ public enum EngineState: Equatable, Sendable {
   private var timeoutTask: Task<Void, Never>?
   private var finishedReaders = 0
   private var exitedProcess: Process?
+  private var commandDirectory: URL?
 
   public init() {}
 
@@ -46,6 +47,10 @@ public enum EngineState: Equatable, Sendable {
       }
       try FileManager.default.createDirectory(at: confDirectory, withIntermediateDirectories: true)
       let p = Process()
+      let commands = confDirectory.appendingPathComponent("commands-" + UUID().uuidString, isDirectory: true)
+      try FileManager.default.createDirectory(at: commands, withIntermediateDirectories: true,
+        attributes: [.posixPermissions: 0o700])
+      commandDirectory = commands
       p.executableURL = URL(fileURLWithPath: path)
       p.arguments = [
         "-q", "--set", "flow_detail=0", "--set", "termlog_verbosity=error", "--set",
@@ -56,6 +61,7 @@ public enum EngineState: Equatable, Sendable {
       environment["PYTHONUNBUFFERED"] = "1"
       // The signed app bundle must remain read-only while the addon is imported.
       environment["PYTHONDONTWRITEBYTECODE"] = "1"
+      environment["STAR_RAFT_COMMAND_DIRECTORY"] = commands.path
       if let proxySettingsFile { environment["STAR_RAFT_PROXY_SETTINGS"] = proxySettingsFile.path }
       p.environment = environment
       let out = Pipe()
@@ -97,6 +103,16 @@ public enum EngineState: Equatable, Sendable {
     timeoutTask?.cancel()
     state = .stopping
     terminateOwnedProcess()
+  }
+
+  func resolveBreakpoint(id: String, command: Data) throws {
+    guard state == .running, UUID(uuidString: id) != nil, let commandDirectory,
+      command.count <= 4 * 1024 * 1024 else {
+      throw RuntimeError.message("断点已结束或命令无效，请刷新挂起列表。")
+    }
+    let file = commandDirectory.appendingPathComponent(id + ".json")
+    try command.write(to: file, options: .atomic)
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
   }
 
   /// Synchronous application-exit cleanup; SIGKILL is restricted to our still-running PID.
@@ -213,6 +229,8 @@ public enum EngineState: Equatable, Sendable {
   }
 
   private func cleanup() {
+    if let commandDirectory { try? FileManager.default.removeItem(at: commandDirectory) }
+    commandDirectory = nil
     timeoutTask?.cancel()
     timeoutTask = nil
     // Closing our read ends unblocks worker reads. Queued deliveries carry session tokens.

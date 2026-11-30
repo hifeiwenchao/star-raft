@@ -31,9 +31,13 @@ struct ContentView: View {
         }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
         Divider()
-        HStack {
+        HStack(spacing: 6) {
           Text("\(store.filteredFlows.count) 条请求")
-          Spacer()
+          if store.hasUnsavedSessionChanges {
+            Circle().fill(Color.secondary).frame(width: 5, height: 5)
+              .accessibilityLabel("会话有未保存的更改")
+          }
+          Spacer(minLength: 0)
           Toggle("自动滚到最新", isOn: $store.followLatest).toggleStyle(.checkbox)
             .help("滚动到实际最新的请求；手动向上滚动后暂停跟随")
           Button { showRequestListHelp.toggle() } label: {
@@ -43,6 +47,15 @@ struct ContentView: View {
             .popover(isPresented: $showRequestListHelp, arrowEdge: .bottom) {
               VStack(alignment: .leading, spacing: 10) {
                 Text("请求列表说明").font(.headline)
+                Text("当前会话").font(.callout.weight(.semibold))
+                Text(store.sessionFileURL?.lastPathComponent ?? "未命名会话")
+                  .textSelection(.enabled)
+                Text(store.hasUnsavedSessionChanges ? "有未保存的更改（⌘S 保存）" : "没有未保存的更改")
+                  .foregroundStyle(.secondary)
+                if let url = store.sessionFileURL {
+                  Text(url.path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                }
+                Divider()
                 Text("自动滚到最新").font(.callout.weight(.semibold))
                 Text("开启后，滚动到实际最新请求所在位置；若目录已折叠则定位到该目录。手动向上滚动会暂停，可再次勾选开启。")
                 Divider()
@@ -51,7 +64,9 @@ struct ContentView: View {
                 HStack { Spacer(); Button("知道了") { showRequestListHelp = false } }
               }.font(.callout).padding(16).frame(width: 300)
             }
-        }.font(.caption).foregroundStyle(.secondary).padding(10)
+        }.font(.caption).foregroundStyle(.secondary)
+          .padding(.horizontal, 10).padding(.vertical, 4)
+          .help((store.sessionFileURL?.path ?? "未命名会话") + (store.hasUnsavedSessionChanges ? " · 未保存（⌘S 保存）" : " · 无未保存的更改"))
       }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .navigationSplitViewColumnWidth(min: 280, ideal: 350, max: 500)
     } detail: {
@@ -60,15 +75,6 @@ struct ContentView: View {
       } else {
         Welcome(store: store)
       }
-    }
-    .safeAreaInset(edge: .bottom, spacing: 0) {
-      HStack(spacing: 5) {
-        Image(systemName: "doc")
-        Text(store.sessionFileURL?.lastPathComponent ?? "未命名会话")
-        if store.hasUnsavedSessionChanges { Text("• 未保存") }
-        Spacer()
-      }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 12).padding(.vertical, 5)
-        .background(.bar).help(store.sessionFileURL?.path ?? "保存会话后可在此查看文件名")
     }
     .navigationTitle("").toolbar {
       ToolbarItem(placement: .navigation) {
@@ -105,6 +111,14 @@ struct ContentView: View {
         }.buttonStyle(.plain).help("本机与手机连接、证书安装及自检")
       }
       ToolbarItemGroup(placement: .primaryAction) {
+        if store.proxySettings.throttle.enabled {
+          Button("弱网模拟") { store.proxySettingsPage = 4; store.showProxySettings = true }
+            .foregroundStyle(.orange).help("弱网模拟已启用，点击调整带宽和延迟")
+        }
+        if !store.pendingBreakpoints.isEmpty {
+          Button("断点 \(store.pendingBreakpoints.count)") { store.showBreakpoints = true }
+            .foregroundStyle(.orange).help("查看挂起的请求或响应")
+        }
         HStack(spacing: 5) {
           Image(systemName: "desktopcomputer").foregroundStyle(.secondary).accessibilityHidden(true)
           Text("本机请求").fixedSize().accessibilityHidden(true)
@@ -141,6 +155,10 @@ struct ContentView: View {
       isPresented: $store.showConnection
     ) { ConnectionView() }.sheet(isPresented: $store.showProxySettings) {
       ProxySettingsView()
+    }.sheet(isPresented: Binding(get: { store.requestToEdit != nil }, set: { if !$0 { store.requestToEdit = nil } })) {
+      if let draft = store.requestToEdit { RequestEditorView(draft: draft) { store.replayRequest($0) } }
+    }.sheet(isPresented: $store.showBreakpoints) {
+      BreakpointView()
     }.frame(minWidth: 900, minHeight: 600)
   }
   @ViewBuilder private var statusBanner: some View {

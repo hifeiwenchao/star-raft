@@ -111,10 +111,13 @@ public struct CaptureEvent: Codable, Sendable {
   public var socketMessage: SocketMessage?
   public var settingsLoaded: Bool?
   public var settingsDigest: String?
+  public var breakpointID: String?
+  public var breakpointStage: String?
 
   public init(type: String, flow: CaptureFlow? = nil, message: String? = nil, droppedEvents: Int? = nil,
     flowID: String? = nil, socketMessage: SocketMessage? = nil,
-    settingsLoaded: Bool? = nil, settingsDigest: String? = nil) {
+    settingsLoaded: Bool? = nil, settingsDigest: String? = nil,
+    breakpointID: String? = nil, breakpointStage: String? = nil) {
     self.type = type
     self.flow = flow
     self.message = message
@@ -123,6 +126,8 @@ public struct CaptureEvent: Codable, Sendable {
     self.socketMessage = socketMessage
     self.settingsLoaded = settingsLoaded
     self.settingsDigest = settingsDigest
+    self.breakpointID = breakpointID
+    self.breakpointStage = breakpointStage
   }
 }
 

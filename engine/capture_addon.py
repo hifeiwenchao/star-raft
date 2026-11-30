@@ -5,6 +5,9 @@ import codecs
 import hashlib
 import json
 import os
+import mimetypes
+import uuid
+from mitmproxy import http
 from pathlib import Path
 from collections import OrderedDict, deque
 import threading
@@ -415,6 +418,77 @@ class Mapping:
                            self.target.query or original.query, ""))
 
 
+class LocalMapping:
+    def __init__(self, row):
+        self.source = Location(row["fromURL"], require_scheme=True)
+        if not self.source.path and not self.source.wild_path:
+            self.source.path = "/"
+        self.path = row["filePath"]
+        if not isinstance(self.path, str) or not os.path.isabs(self.path):
+            raise ValueError("Map Local requires an absolute file path")
+        self.status = row.get("statusCode", 200)
+        if type(self.status) is not int or not 200 <= self.status <= 599:
+            raise ValueError("Invalid Map Local status code")
+        self.mime = row.get("contentType", "")
+        if not isinstance(self.mime, str) or any(ord(c) < 32 or ord(c) > 126 for c in self.mime):
+            raise ValueError("Invalid Map Local content type")
+
+    def response(self, method="GET"):
+        try:
+            # Never load directories/devices/FIFOs or an unbounded file into memory.
+            import stat
+            descriptor = os.open(self.path, os.O_RDONLY | os.O_NONBLOCK)
+            with os.fdopen(descriptor, "rb") as source:
+                if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                    raise ValueError("Only regular files are supported")
+                content = source.read(16 * MAX_BODY + 1)
+            if len(content) > 16 * MAX_BODY:
+                raise ValueError("Local file exceeds 16 MiB")
+            mime = self.mime or mimetypes.guess_type(self.path)[0] or "application/octet-stream"
+            headers = {"Content-Type": mime}
+            if self.status in (204, 205, 304):
+                content = b""
+            if method == "HEAD":
+                headers["Content-Length"] = str(len(content))
+                content = b""
+            response = http.Response.make(self.status, content, headers)
+            if method == "HEAD":
+                response.headers["Content-Length"] = headers["Content-Length"]
+            if self.status == 204:
+                response.headers.pop("Content-Length", None)
+            return response
+        except (OSError, ValueError) as error:
+            return http.Response.make(502, ("Star-Raft Map Local failed: " + str(error)).encode(),
+                                      {"Content-Type": "text/plain; charset=utf-8"})
+
+
+class BreakpointRule:
+    def __init__(self, row):
+        if "?" in row["location"]:
+            raise ValueError("Breakpoint locations cannot contain queries")
+        self.location = Location(row["location"])
+        self.on_request, self.on_response = row.get("onRequest", True), row.get("onResponse", False)
+        if type(self.on_request) is not bool or type(self.on_response) is not bool or not (self.on_request or self.on_response):
+            raise ValueError("Invalid breakpoint stage")
+
+
+class PacedReader:
+    """Async wire-rate limit with backpressure, scoped to one proxy connection."""
+    def __init__(self, reader, rate):
+        self.reader, self.rate = reader, rate
+
+    async def read(self, size):
+        rate = self.rate()
+        # Small chunks keep low rates responsive and avoid a large initial burst.
+        data = await self.reader.read(min(size, max(1, min(16384, rate // 10))) if rate else size)
+        if data and rate:
+            await asyncio.sleep(len(data) / rate)
+        return data
+
+    def __getattr__(self, name):
+        return getattr(self.reader, name)
+
+
 class ProxySettings:
     def __init__(self, value):
         if not isinstance(value, dict):
@@ -423,6 +497,17 @@ class ProxySettings:
         if not isinstance(self.mapping_enabled, bool):
             raise ValueError("Invalid mappingEnabled")
         self.mappings = self._rows(value, "mappings", Mapping)
+        self.local_mappings = self._rows(value, "localMappings", LocalMapping)
+        self.breakpoints = self._rows(value, "breakpoints", BreakpointRule)
+        throttle = value.get("throttle", {})
+        if not isinstance(throttle, dict) or type(throttle.get("enabled", False)) is not bool:
+            raise ValueError("Invalid throttle settings")
+        self.throttle = {"enabled": throttle.get("enabled", False)}
+        for key, maximum in (("latencyMilliseconds", 60000), ("uploadBytesPerSecond", 1024 ** 3), ("downloadBytesPerSecond", 1024 ** 3)):
+            amount = throttle.get(key, 0)
+            if type(amount) is not int or not 0 <= amount <= maximum:
+                raise ValueError("Invalid " + key)
+            self.throttle[key] = amount
         self.includes = self._rows(value, "includes", self._recording_location)
         self.excludes = self._rows(value, "excludes", self._recording_location)
 
@@ -553,6 +638,12 @@ class CaptureAddon:
         self.writer = writer if writer is not None else EventWriter()
         self.settings = SettingsLoader(self.writer.submit)
         self.settings_task = None
+        directory = os.environ.get("STAR_RAFT_COMMAND_DIRECTORY")
+        self.command_directory = Path(directory) if directory else None
+        self.pending_breakpoints = set()
+        self.breakpoint_buffers = set()
+        self.breakpoint_timeout = 120
+        self._original_handle_connection = None
         if body_budget is None:
             try:
                 maximum = int(os.environ.get("STAR_RAFT_BODY_BUDGET_BYTES", 64 * 1024 * 1024))
@@ -574,7 +665,13 @@ class CaptureAddon:
         settings = self.settings.get()
         certificate = _certificate(flow)
         flow.metadata["capture_record"] = not certificate and settings.records(original_url)
-        if not certificate and settings.mapping_enabled:
+        if not certificate:
+            for mapping in settings.local_mappings:
+                if mapping.source.matches(original_url):
+                    flow.response = mapping.response(request.method)
+                    flow.metadata["capture_local"] = True
+                    break
+        if not certificate and not flow.metadata.get("capture_local") and settings.mapping_enabled:
             for mapping in settings.mappings:
                 target = mapping.rewrite(original_url)
                 if target is not None:
@@ -585,6 +682,10 @@ class CaptureAddon:
                         request.host_header = old_host
                     flow.metadata["capture_mapped_url"] = request.url
                     break
+        flow.metadata["capture_break_request"] = not certificate and any(
+            rule.on_request and rule.location.matches(original_url) for rule in settings.breakpoints)
+        flow.metadata["capture_break_response"] = not certificate and any(
+            rule.on_response and rule.location.matches(original_url) for rule in settings.breakpoints)
         self._stream(flow, "request")
         if self._records(flow):
             self._emit("request", flow)
@@ -595,6 +696,15 @@ class CaptureAddon:
             self._emit("update", flow)
 
     def _stream(self, flow, side):
+        if flow.metadata.get("capture_break_" + side):
+            key = (flow.id, side)
+            if len(self.breakpoint_buffers) < 32:
+                self.breakpoint_buffers.add(key)
+                weakref.finalize(flow, self.breakpoint_buffers.discard, key)
+                getattr(flow, side).stream = False
+                return
+            flow.metadata["capture_break_" + side] = False
+            self.writer.submit({"type":"debugWarning", "message":"已跳过断点：同时缓冲的正文已达到 32 个上限"})
         if not self._records(flow):
             # Excluded traffic still streams transparently; do not let mitmproxy
             # buffer an unbounded download or hold SSE until EOF. Its certificate
@@ -610,6 +720,7 @@ class CaptureAddon:
 
     def running(self):
         # mitmproxy invokes running after proxyserver setup_servers has bound sockets.
+        self._install_pacing()
         self._emit("ready")
         self.settings.get()
         if self.settings.path:
@@ -624,23 +735,238 @@ class CaptureAddon:
             await asyncio.sleep(1)
             self.settings.get()
 
+    def _install_pacing(self):
+        # mitmproxy 12's HTTP streaming callback cannot await. The pinned adapter
+        # paces transport reads instead, before protocol parsing, without blocking
+        # unrelated connections or changing HTTP/WebSocket payloads.
+        from mitmproxy import ctx, version
+        has_master = True
+        try:
+            # Breakpoint buffering bounds are independent of rate-adapter support.
+            ctx.options.update(stream_large_bodies="1m")
+        except AttributeError:
+            has_master = False  # Unit tests without a running mitmproxy master.
+        if version.VERSION != "12.3.1":
+            self.writer.submit({"type":"debugWarning", "message":"弱网限速不支持当前引擎版本，需要 mitmproxy 12.3.1"})
+            return
+        if self._original_handle_connection is not None or not has_master:
+            return
+        from mitmproxy.proxy.server import ConnectionHandler
+        original = ConnectionHandler.handle_connection
+        self._original_handle_connection = original
+        addon = self
+        async def paced(handler, connection):
+            transport = handler.transports[connection]
+            reader = transport.reader
+            key = "uploadBytesPerSecond" if connection is handler.client else "downloadBytesPerSecond"
+            def rate():
+                settings = addon.settings.current.throttle
+                return settings[key] if settings["enabled"] else 0
+            transport.reader = PacedReader(reader, rate)
+            await original(handler, connection)
+        ConnectionHandler.handle_connection = paced
+
     def done(self):
+        if self._original_handle_connection:
+            from mitmproxy.proxy.server import ConnectionHandler
+            ConnectionHandler.handle_connection = self._original_handle_connection
+            self._original_handle_connection = None
         if self.settings_task:
             self.settings_task.cancel()
         self.writer.close()
 
     def request(self, flow):
+        settings = self.settings.current.throttle
+        delay = settings["latencyMilliseconds"] / 1000 if settings["enabled"] and not _certificate(flow) else 0
+        if flow.metadata.get("capture_break_request") or delay:
+            return self._request_debug(flow, delay)
+        self._request_complete(flow)
+
+    async def _request_debug(self, flow, delay):
+        if delay:
+            await asyncio.sleep(delay)
+        await self._breakpoint(flow, "request")
+        self._request_complete(flow)
+
+    def _request_complete(self, flow):
+        self.breakpoint_buffers.discard((flow.id, "request"))
+        self._capture_buffered(flow, "request")
         if self._records(flow):
             self._complete(flow, "request")
             self._emit("update", flow)
 
     def response(self, flow):
+        if flow.metadata.get("capture_break_response"):
+            return self._response_debug(flow)
+        self._response_complete(flow)
+
+    async def _response_debug(self, flow):
+        await self._breakpoint(flow, "response")
+        self._response_complete(flow)
+
+    def _response_complete(self, flow):
+        self.breakpoint_buffers.discard((flow.id, "response"))
+        self._capture_buffered(flow, "response")
         if self._records(flow):
             self._complete(flow, "response")
             self._emit("response", flow)
             self._release(flow)
 
+    def _capture_buffered(self, flow, stage):
+        if not flow.metadata.get("capture_break_" + stage) and not flow.metadata.get("capture_local"):
+            return
+        message = getattr(flow, stage)
+        if message is None or message.raw_content is None or "capture_" + stage in flow.metadata:
+            return
+        collector = BodyCollector(message.headers.get("content-encoding", ""), budget=self.body_budget)
+        for start in range(0, len(message.raw_content), 65536):
+            collector(message.raw_content[start:start + 65536])
+        collector(b"")
+        flow.metadata["capture_" + stage] = collector
+
+    async def _breakpoint(self, flow, stage):
+        if not flow.metadata.get("capture_break_" + stage):
+            return
+        if getattr(flow, stage).raw_content is None or len(getattr(flow, stage).raw_content) > MAX_BODY:
+            self.writer.submit({"type":"debugWarning", "message":"已跳过断点：正文超过 1 MiB，已直接转发"})
+            return
+        if not self.command_directory or len(self.pending_breakpoints) >= 32:
+            self.writer.submit({"type":"debugWarning", "message":"断点已继续：命令通道不可用，或等待处理的断点已达到 32 个上限"})
+            return
+        identifier = str(uuid.uuid4())
+        path = self.command_directory / (identifier + ".json")
+        self.pending_breakpoints.add(identifier)
+        self._capture_buffered(flow, stage)
+        self._emit("breakpoint", flow, breakpointID=identifier, breakpointStage=stage)
+        deadline = time.monotonic() + self.breakpoint_timeout
+        message = "断点已继续"
+        try:
+            while time.monotonic() < deadline:
+                if flow.error:
+                    message = "暂停期间连接已关闭"
+                    break
+                if path.exists():
+                    try:
+                        import stat
+                        descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+                        with os.fdopen(descriptor, "rb") as source:
+                            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                                raise ValueError("命令必须是普通文件")
+                            raw = source.read(4 * MAX_BODY + 1)
+                        if len(raw) > 4 * MAX_BODY:
+                            raise ValueError("命令文件超过 4 MiB")
+                        command = json.loads(raw)
+                        self._apply_command(flow, stage, command)
+                        break
+                    except (OSError, ValueError, KeyError, TypeError) as error:
+                        self.writer.submit({"type":"breakpointError", "breakpointID":identifier, "message":"断点操作被拒绝：" + str(error)})
+                    finally:
+                        path.unlink(missing_ok=True)
+                await asyncio.sleep(.05)
+            else:
+                message = "断点等待超过 120 秒，已自动继续"
+                self.writer.submit({"type":"debugWarning", "message":message})
+        finally:
+            self.pending_breakpoints.discard(identifier)
+            path.unlink(missing_ok=True)
+            self.writer.submit({"type":"breakpointEnd", "breakpointID":identifier, "message":message})
+
+    @staticmethod
+    def _apply_command(flow, stage, command):
+        if not isinstance(command, dict) or command.get("action") not in ("continue", "abort"):
+            raise ValueError("未知的断点操作")
+        if set(command) - {"action", stage}:
+            raise ValueError("只能修改当前暂停阶段的内容")
+        if command["action"] == "abort" and stage in command:
+            raise ValueError("终止操作不能包含修改内容")
+        if command["action"] == "abort":
+            flow.kill()
+            return
+        edit = command.get(stage)
+        if edit is None:
+            return
+        if not isinstance(edit, dict):
+            raise ValueError("断点修改内容无效")
+        original = getattr(flow, stage)
+        candidate = original.copy()
+        if "headers" in edit:
+            rows = edit["headers"]
+            if not isinstance(rows, list) or len(rows) > 256:
+                raise ValueError("请求头或响应头无效")
+            fields = []
+            header_bytes = 0
+            for row in rows:
+                name, value = row["name"], row["value"]
+                if not isinstance(name, str) or not isinstance(value, str) or not name or any(c in name for c in " :\r\n\0") or any((ord(c) < 32 and c != "\t") or ord(c) == 127 for c in value):
+                    raise ValueError("头字段无效")
+                if not all(c.isalnum() or c in "!#$%&'*+-.^_`|~" for c in name):
+                    raise ValueError("头字段名称无效")
+                field = (name.encode("ascii"), value.encode("latin1"))
+                header_bytes += sum(map(len, field))
+                if header_bytes > 128 * 1024:
+                    raise ValueError("头字段总大小超过 128 KiB")
+                fields.append(field)
+            candidate.headers = http.Headers(fields)
+        if stage == "request":
+            if "method" in edit:
+                method = edit["method"]
+                if not isinstance(method, str) or not method or not method.isascii() or not all(c.isalnum() or c in "!#$%&'*+-.^_`|~" for c in method):
+                    raise ValueError("HTTP 方法无效")
+                candidate.method = method
+            if "url" in edit:
+                value = edit["url"]
+                if not isinstance(value, str) or len(value) > 16384 or not value.isascii() or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in value):
+                    raise ValueError("修改后的 URL 必须使用 ASCII 字符、不含空白，且不超过 16384 个字符")
+                parsed = urlsplit(value)
+                if parsed.scheme not in ("http", "https") or not parsed.hostname or "*" in parsed.hostname or parsed.username is not None or parsed.password is not None or parsed.fragment:
+                    raise ValueError("修改后的 URL 必须包含 HTTP(S) 主机，且不能包含凭证或片段")
+                if parsed.netloc.endswith(":") or (parsed.port is not None and not 1 <= parsed.port <= 65535):
+                    raise ValueError("修改后的 URL 端口无效")
+                edited_host = candidate.host_header if "headers" in edit and "host" in candidate.headers else None
+                candidate.url = value
+                candidate.host_header = edited_host if edited_host is not None else parsed.netloc
+        elif "statusCode" in edit:
+            status = edit["statusCode"]
+            if type(status) is not int or not 200 <= status <= 599:
+                raise ValueError("响应状态码无效")
+            candidate.status_code = status
+            candidate.reason = http.status_codes.RESPONSES.get(status, "")
+        if "bodyBase64" in edit:
+            collector = flow.metadata.get("capture_" + stage)
+            if len(original.raw_content or b"") > MAX_BODY or (collector and (collector.size > MAX_BODY or collector.reason)):
+                raise ValueError("正文已截断或超过 1 MiB，无法替换；可以直接继续")
+            encoded = edit["bodyBase64"]
+            if not isinstance(encoded, str) or len(encoded) > 1400000:
+                raise ValueError("修改后的正文超过 1 MiB")
+            body = base64.b64decode(encoded, validate=True)
+            if len(body) > MAX_BODY:
+                raise ValueError("修改后的正文超过 1 MiB")
+            # Editor bytes represent the decoded body. Never retain stale compression
+            # and transfer framing metadata after replacement.
+            candidate.headers.pop("content-encoding", None)
+            candidate.headers.pop("transfer-encoding", None)
+            candidate.content = body
+        elif "headers" in edit:
+            # Preserve framing for the unchanged wire body.
+            for name in ("content-encoding", "transfer-encoding", "content-length"):
+                candidate.headers.pop(name, None)
+                if name in original.headers:
+                    candidate.headers[name] = original.headers[name]
+        if stage == "response" and candidate.status_code in (204, 205, 304):
+            candidate.raw_content = b""
+            candidate.headers.pop("transfer-encoding", None)
+            candidate.headers.pop("content-encoding", None)
+            candidate.headers.pop("content-length", None)
+        setattr(flow, stage, candidate)
+        previous = flow.metadata.pop("capture_" + stage, None)
+        if previous:
+            previous.release()
+        if stage == "request" and candidate.url != original.url:
+            flow.metadata["capture_mapped_url"] = candidate.url
+
     def error(self, flow):
+        self.breakpoint_buffers.discard((flow.id, "request"))
+        self.breakpoint_buffers.discard((flow.id, "response"))
         if self._records(flow):
             self._complete(flow, "request", interrupted=True)
             self._complete(flow, "response", interrupted=True)
@@ -722,8 +1048,8 @@ class CaptureAddon:
             if interrupted and collector.reason is None:
                 collector.reason = "interruptedBody"
 
-    def _emit(self, kind, flow=None):
-        event = {"type": kind}
+    def _emit(self, kind, flow=None, **extra):
+        event = {"type": kind, **extra}
         if flow is not None:
             request, response = flow.request, flow.response
             response_collector = flow.metadata.get("capture_response")
