@@ -24,7 +24,7 @@ struct RequestFiltersView: View {
       }
       .padding(.horizontal, 8).frame(height: 28)
       .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 5))
-      .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(.primary.opacity(0.1)))
+      .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(store.search.isEmpty ? Color.primary.opacity(0.1) : Color.accentColor.opacity(0.6)))
 
       HStack(spacing: 6) {
         RequestFilterMenu(title: "协议", selection: $store.protocolFilter,
@@ -52,6 +52,7 @@ struct RequestFiltersView: View {
       }
       .padding(.horizontal, 8).frame(height: 26)
       .background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 5))
+      .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(store.hostFilter.isEmpty ? Color.clear : Color.accentColor.opacity(0.6)))
     }
     .font(.system(size: 11))
     .padding(10)
@@ -82,6 +83,8 @@ private struct RequestFilterMenu: View {
     .padding(.horizontal, 6)
     .frame(minWidth: 0, maxWidth: .infinity, minHeight: 25, maxHeight: 25)
     .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
+    .foregroundStyle(selection.isEmpty ? Color.primary : Color.accentColor)
+    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(selection.isEmpty ? Color.clear : Color.accentColor.opacity(0.5)))
     .help("\(title)：\(selectedTitle)")
     .accessibilityLabel(title).accessibilityValue(selectedTitle)
   }

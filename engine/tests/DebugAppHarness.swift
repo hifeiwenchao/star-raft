@@ -22,6 +22,7 @@ import Foundation
     precondition(store.saveProxySettings(.init(breakpoints: [.init(location: url, onRequest: true, onResponse: true)])))
     store.start()
     try await wait("engine ready") { store.state == .running }
+    try await wait("rule load acknowledgment") { store.proxySettingsLoadState == .loaded }
     store.replayRequest(.init(method: "POST", url: url, headers: [.init(name: "Content-Type", value: "text/plain")], bodyBase64: Data("original".utf8).base64EncodedString()))
     try await wait("request breakpoint") { store.pendingBreakpoints.contains { $0.stage == "request" } }
     let request = store.pendingBreakpoints.first { $0.stage == "request" }!

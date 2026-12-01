@@ -18,6 +18,11 @@ struct ProxySettingsView: View {
   @State private var error: String?
 
   private var locations: [CaptureLocationRule] { recordingPage == 0 ? draft.includes : draft.excludes }
+  private var hasUnsavedChanges: Bool { draft != store.proxySettings }
+  private var canRetryLoad: Bool {
+    if case .failed = store.proxySettingsLoadState { return true }
+    return false
+  }
 
   var body: some View {
     VStack(spacing: 0) {
@@ -37,10 +42,14 @@ struct ProxySettingsView: View {
         if page == 0 { mappingsPage }
         else if page == 1 { recordingSettings }
         else { DebugSettingsPages(settings: $draft, page: page) }
-        Text("保存后由引擎确认加载；录制规则匹配原始 URL，未录制的请求仍正常转发。")
-          .font(.caption).foregroundStyle(.secondary)
-        Text(store.proxySettingsLoadMessage)
-          .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+        VStack(alignment: .leading, spacing: 5) {
+          Label(hasUnsavedChanges ? "草稿：有未保存的修改，尚未提交给引擎" : "草稿：与已保存配置一致", systemImage: hasUnsavedChanges ? "pencil.circle.fill" : "checkmark.circle")
+            .foregroundStyle(hasUnsavedChanges ? Color.orange : Color.secondary)
+          Text("已保存配置的引擎状态：\(store.proxySettingsLoadMessage)")
+            .foregroundStyle(.secondary).textSelection(.enabled)
+          Text("保存后由引擎确认加载；录制规则匹配原始 URL，未录制的请求仍正常转发。")
+            .foregroundStyle(.secondary)
+        }.font(.caption)
         if let error {
           Text(InspectorPreview.text(error)).font(.caption).foregroundStyle(.red).textSelection(.enabled)
         }
@@ -51,13 +60,14 @@ struct ProxySettingsView: View {
         Button("导出配置…", action: exportConfiguration)
         Spacer()
         Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
-        Button("保存") {
+        Button(canRetryLoad && !hasUnsavedChanges ? "重新保存并加载" : "保存") {
           do {
             try draft.validate()
             if store.saveProxySettings(draft) { dismiss() }
             else { error = store.notice ?? "配置保存失败。" }
           } catch { self.error = error.localizedDescription }
         }.keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
+          .disabled(!hasUnsavedChanges && !canRetryLoad)
       }.padding(16)
     }
     .frame(width: 840, height: 550)

@@ -19,19 +19,15 @@ struct FlowDetail: View {
           Button("原样重发") { store.repeatRequest(flow) }
         }.fixedSize().disabled(store.state != .running || store.isReplayingRequest || flow.webSocket != nil)
           .help("通过当前代理发送新的 HTTP 请求，应用当前映射、断点和弱网规则")
-        if flow.mappedURL != nil {
-          Menu("复制 URL") {
+        Button("复制 cURL") { store.copy(FlowActions.curlCommand(for: flow)) }
+          .help("复制原始请求的 cURL 命令")
+        Menu("更多") {
+          if flow.mappedURL != nil {
             Button("原始请求地址") { store.copy(flow.url) }
             Button("最终转发地址") { store.copy(flow.effectiveURL) }
-          }.fixedSize()
-          Menu("复制 cURL") {
-            Button("原始请求") { store.copy(FlowActions.curlCommand(for: flow)) }
-            Button("最终转发请求") { store.copy(FlowActions.curlCommand(for: flow, useMappedURL: true)) }
-          }.fixedSize()
-        } else {
-          Button("复制 URL") { store.copy(flow.url) }
-          Button("复制 cURL") { store.copy(FlowActions.curlCommand(for: flow)) }
-        }
+            Button("最终转发请求 cURL") { store.copy(FlowActions.curlCommand(for: flow, useMappedURL: true)) }
+          } else { Button("复制 URL") { store.copy(flow.url) } }
+        }.fixedSize().help("复制地址或最终转发请求")
       }.font(.system(size: 12)).buttonStyle(.borderless)
         .padding(.horizontal, 8).padding(.vertical, 5).background(.bar)
       HStack(spacing: 12) {
@@ -54,13 +50,11 @@ struct FlowDetail: View {
         InspectorContents(flow: flow)
       }
       Divider()
-      HStack {
-        Text(verbatim: InspectorPreview.text(flow.method + " " + flow.url)).lineLimit(1)
-        Spacer()
-        Text(flow.error != nil ? "失败" : flow.webSocket?.state == "open" ? "连接中" : flow.webSocket != nil ? "连接已关闭" : flow.endedAt == nil ? "接收中" : "已完成")
-          .foregroundStyle(flow.error != nil ? .red : .secondary)
-      }.font(.system(size: 11)).foregroundStyle(.secondary)
+      Text(verbatim: InspectorPreview.text(flow.effectiveURL)).lineLimit(1)
+        .font(.system(size: 11)).foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 8).padding(.vertical, 4).background(.bar)
+        .help(flow.url == flow.effectiveURL ? flow.url : "原始：\(flow.url)\n转发：\(flow.effectiveURL)")
     }.frame(maxWidth: .infinity, maxHeight: .infinity)
       .onChange(of: flow.id) { _, _ in if tab == 2, flow.webSocket == nil { tab = 0 } }
   }

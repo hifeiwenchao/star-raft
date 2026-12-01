@@ -33,7 +33,9 @@ struct ContentView: View {
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
         Divider()
         HStack(spacing: 6) {
-          Text("\(store.filteredFlows.count) 条请求")
+          Text(hasRequestFilters ? "\(store.filteredFlows.count) / \(store.flows.count) 条" : "\(store.flows.count) 条请求")
+            .foregroundStyle(hasRequestFilters ? Color.accentColor : .secondary)
+            .help("匹配 \(store.filteredFlows.count) 条 / 共保留 \(store.flows.count) 条请求")
           if store.hasUnsavedSessionChanges {
             Circle().fill(Color.secondary).frame(width: 5, height: 5)
               .accessibilityLabel("会话有未保存的更改")
@@ -112,6 +114,7 @@ struct ContentView: View {
         }.buttonStyle(.plain).help("本机与手机连接、证书安装及自检")
       }
       ToolbarItemGroup(placement: .primaryAction) {
+        RuleStatusMenu()
         if store.proxySettings.throttle.enabled {
           Button("弱网模拟") { store.proxySettingsPage = 4; store.showProxySettings = true }
             .foregroundStyle(.orange).help("弱网模拟已启用，点击调整带宽和延迟")
@@ -161,6 +164,10 @@ struct ContentView: View {
     }.sheet(isPresented: $store.showBreakpoints) {
       BreakpointView()
     }.frame(minWidth: 900, minHeight: 600)
+  }
+  private var hasRequestFilters: Bool {
+    !store.search.isEmpty || !store.hostFilter.isEmpty || !store.protocolFilter.isEmpty
+      || !store.methodFilter.isEmpty || !store.statusFilter.isEmpty
   }
   @ViewBuilder private var statusBanner: some View {
     if let message = bannerMessage {

@@ -127,6 +127,7 @@ final class AppStore: ObservableObject {
   @Published private(set) var recentSessionURLs: [URL] = (UserDefaults.standard.stringArray(forKey: "recentSessionPaths") ?? []).prefix(10).map { URL(fileURLWithPath: $0) }
   @Published private(set) var hasUnsavedSessionChanges = false
   @Published private(set) var proxySettingsLoadMessage = "引擎未运行；规则将在开始抓包时加载。"
+  @Published private(set) var proxySettingsLoadState: RuleLoadState = .stopped
   private var expectedSettingsDigest: String?
   private var proxyMonitorTask: Task<Void, Never>?
   @Published var search = "" {
@@ -205,11 +206,14 @@ final class AppStore: ObservableObject {
         if event.settingsLoaded == true {
           guard event.settingsDigest == self.expectedSettingsDigest else {
             self.proxySettingsLoadMessage = "引擎加载版本与当前界面规则不一致，请重新保存规则。"
+            self.proxySettingsLoadState = .failed(self.proxySettingsLoadMessage)
             return
           }
           self.proxySettingsLoadMessage = "引擎已加载当前规则；映射与断点作用于新请求，限速作用于连接。"
+          self.proxySettingsLoadState = .loaded
         } else {
           self.proxySettingsLoadMessage = "引擎加载失败，继续使用上次成功规则：" + (event.message ?? "未知错误")
+          self.proxySettingsLoadState = .failed(self.proxySettingsLoadMessage)
         }
         return
       }
@@ -232,10 +236,13 @@ final class AppStore: ObservableObject {
         self?.pendingBreakpoints = []
         self?.submittingBreakpoints = []
         self?.proxySettingsLoadMessage = "引擎已停止；规则将在下次开始抓包时加载。"
+        self?.proxySettingsLoadState = .stopped
         self?.finishOpenSockets(reason: "抓包已停止")
         if let self { self.flows = self.flowStore.flows }
         self?.notice = "代理已停止。请关闭手机的手动代理，以恢复正常联网。"
       } else if case .failed(let message) = state {
+        self?.proxySettingsLoadState = .failed(message)
+        self?.proxySettingsLoadMessage = "引擎未运行：" + message
         self?.pendingBreakpoints = []
         self?.submittingBreakpoints = []
         self?.finishOpenSockets(reason: "抓包引擎已退出")
@@ -335,6 +342,7 @@ final class AppStore: ObservableObject {
       proxySettings = settings
       expectedSettingsDigest = Self.digest(data)
       proxySettingsLoadMessage = state == .running ? "规则已保存，等待引擎确认加载…" : "规则已保存；引擎开始抓包时加载。"
+      proxySettingsLoadState = state == .running || state == .starting ? .pending : .stopped
       notice = "代理规则已保存；加载状态可在代理规则面板查看。"
       return true
     } catch {
@@ -352,11 +360,12 @@ final class AppStore: ObservableObject {
     UserDefaults.standard.set(port, forKey: "proxyPort")
     UserDefaults.standard.set(enginePath, forKey: "enginePath")
     notice = nil
-    proxySettingsLoadMessage = "等待引擎确认加载当前规则…"
     if !FileManager.default.fileExists(atPath: proxySettingsFile.path) {
       guard saveProxySettings(proxySettings) else { return }
       notice = nil
     }
+    proxySettingsLoadMessage = "等待引擎确认加载当前规则…"
+    proxySettingsLoadState = .pending
     engine.start(
       port: port, executable: enginePath.isEmpty ? nil : enginePath,
       confDirectory: certificateDirectory, proxySettingsFile: proxySettingsFile)

@@ -148,16 +148,25 @@ private struct SocketMessageRow: Identifiable, Sendable, Equatable {
 private struct SocketMessageDetail: View {
   @EnvironmentObject private var store: AppStore
   let message: SocketMessage
-  @State private var representation = 0
+  @State private var representation: SocketPayloadPresentation.Format
   @State private var packetIndex = 0
   @State private var displayedText = ""
   @State private var preparing = false
+  @State private var formatNotice: String?
+  @State private var syntaxJSON = false
+  @State private var preparedSourceID: String?
+
+  init(message: SocketMessage) {
+    self.message = message
+    let initialText = message.mqtt?.first.map { $0.payloadText } ?? message.text
+    _representation = State(initialValue: SocketPayloadPresentation.defaultFormat(text: initialText))
+  }
   private var packets: [MQTTPacket] { message.mqtt ?? [] }
   private var packet: MQTTPacket? { packets.indices.contains(packetIndex) ? packets[packetIndex] : nil }
   private var payloadText: String? { packet?.payloadText ?? (packet == nil ? message.text : nil) }
   private var payloadBase64: String? { packet?.payloadBase64 ?? (packet == nil ? message.base64 : nil) }
   private var payloadData: Data { payloadText.map { Data($0.utf8) } ?? payloadBase64.flatMap { Data(base64Encoded: $0) } ?? Data() }
-  private var sourceID: String { message.id + ":\(packetIndex):\(representation)" }
+  private var sourceID: String { message.id + ":\(packetIndex):\(representation.rawValue)" }
   private var metadata: [InspectorRow] {
     guard let packet else { return [] }
     return [
@@ -179,14 +188,18 @@ private struct SocketMessageDetail: View {
           }.labelsHidden().frame(maxWidth: 170)
         }
         Picker("显示格式", selection: $representation) {
-          Text("文本").tag(0)
-          Text("JSON").tag(1)
-          Text("Hex").tag(2)
+          Text("文本").tag(SocketPayloadPresentation.Format.text)
+          Text("JSON").tag(SocketPayloadPresentation.Format.json)
+          Text("Hex").tag(SocketPayloadPresentation.Format.hex)
         }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: 180)
         Spacer(minLength: 4)
-        Button(payloadText == nil ? "复制 Base64" : "复制内容") {
-          store.copy(payloadText ?? payloadData.base64EncodedString())
-        }.disabled(preparing || payloadData.isEmpty)
+        Menu("复制") {
+          Button(payloadText == nil ? "复制原始字节 Base64" : "复制原文") {
+            store.copy(payloadText ?? payloadData.base64EncodedString())
+          }.disabled(payloadData.isEmpty)
+          Button("复制当前显示") { store.copy(displayedText) }
+            .disabled(preparing || preparedSourceID != sourceID || displayedText.isEmpty)
+        }.fixedSize()
         Button("保存内容…") { savePayload() }.disabled(store.isSavingBody || payloadData.isEmpty)
       }.font(.system(size: 11)).buttonStyle(.borderless).padding(.horizontal, 8).padding(.vertical, 5).background(.bar)
       if message.truncated {
@@ -198,30 +211,30 @@ private struct SocketMessageDetail: View {
           .frame(maxWidth: .infinity, alignment: .leading).padding(5)
       }
       if !metadata.isEmpty { InspectorKeyValueTable(rows: metadata).frame(height: 110) }
+      if !preparing, preparedSourceID == sourceID, let formatNotice {
+        Text(formatNotice).font(.caption).foregroundStyle(.secondary)
+          .frame(maxWidth: .infinity, alignment: .leading).padding(5)
+      }
       Divider()
-      if preparing { ProgressView("正在准备消息…").frame(maxWidth: .infinity, maxHeight: .infinity) }
-      else { InspectorTextPane(text: displayedText, syntaxJSON: representation == 1, sourceID: sourceID, allowsFullContent: true) }
+      if preparing || preparedSourceID != sourceID { ProgressView("正在准备消息…").frame(maxWidth: .infinity, maxHeight: .infinity) }
+      else { InspectorTextPane(text: displayedText, syntaxJSON: syntaxJSON, sourceID: sourceID, allowsFullContent: true) }
+    }
+    .onChange(of: packetIndex) { _, _ in
+      representation = SocketPayloadPresentation.defaultFormat(text: payloadText)
     }
     .task(id: sourceID) {
       let text = payloadText
       let data = payloadData
       let format = representation
       preparing = true
-      let worker = Task.detached(priority: .utility) {
-        if format == 2 {
-          return stride(from: 0, to: data.count, by: 16).map { offset in
-            let bytes = data.dropFirst(offset).prefix(16)
-            return String(format: "%08X  ", offset) + bytes.map { String(format: "%02X", $0) }.joined(separator: " ")
-          }.joined(separator: "\n")
-        }
-        if format == 1, let text {
-          return JSONInspection.parse(text)?.formatted ?? text
-        }
-        return text ?? (data.isEmpty ? "此包没有正文。" : "二进制内容，请切换 Hex 查看或保存内容。")
-      }
+      let capturedSourceID = sourceID
+      let worker = Task.detached(priority: .utility) { SocketPayloadPresentation.prepare(text: text, data: data, format: format) }
       let value = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
       guard !Task.isCancelled else { return }
-      displayedText = value
+      displayedText = value.text
+      formatNotice = value.notice
+      syntaxJSON = value.syntaxJSON
+      preparedSourceID = capturedSourceID
       preparing = false
     }
   }
