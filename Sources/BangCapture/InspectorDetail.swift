@@ -5,6 +5,7 @@ struct FlowDetail: View {
   @EnvironmentObject var store: AppStore
   let flow: CaptureFlow
   @Binding var tab: Int
+  @State private var showDiagnostics = false
   var body: some View {
     VStack(spacing: 0) {
       HStack(spacing: 4) {
@@ -21,7 +22,13 @@ struct FlowDetail: View {
           .help("通过当前代理发送新的 HTTP 请求，应用当前映射、断点和弱网规则")
         Button("复制 cURL") { store.copy(FlowActions.curlCommand(for: flow)) }
           .help("复制原始请求的 cURL 命令")
+        CaptureAnnotationButton(flow: flow)
+        if flow.webSocket != nil || flow.socketDiagnostics != nil {
+          Button("连接诊断") { showDiagnostics = true }
+            .popover(isPresented: $showDiagnostics) { SocketDiagnosticsView(flow: flow) }
+        }
         Menu("更多") {
+          Button("从响应创建 Mock…") { store.createMock(from: flow.id) }
           if flow.mappedURL != nil {
             Button("原始请求地址") { store.copy(flow.url) }
             Button("最终转发地址") { store.copy(flow.effectiveURL) }

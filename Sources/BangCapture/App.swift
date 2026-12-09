@@ -41,6 +41,7 @@ struct StarRaftApp: App {
           Divider()
           Button("清除最近记录") { store.clearRecentSessions() }
         }.disabled(store.recentSessionURLs.isEmpty)
+        SessionRecoveryMenu(store: store)
         Button("清空请求") { store.clear() }.keyboardShortcut("k", modifiers: [.command])
         Button("导出脱敏 HAR…") { store.exportHAR(redactSensitive: true) }
           .keyboardShortcut("e", modifiers: [.command])
@@ -126,6 +127,15 @@ final class AppStore: ObservableObject {
   @Published private(set) var sessionFileURL: URL?
   @Published private(set) var recentSessionURLs: [URL] = (UserDefaults.standard.stringArray(forKey: "recentSessionPaths") ?? []).prefix(10).map { URL(fileURLWithPath: $0) }
   @Published private(set) var hasUnsavedSessionChanges = false
+  @Published var annotationFilter: CaptureAnnotationFilter = .all { didSet { updateFilter() } }
+  @Published private(set) var recoveryEnabled = UserDefaults.standard.bool(forKey: "sessionRecoveryEnabled")
+  @Published private(set) var recoveryStatus = "每 15 秒保存有变化的会话"
+  private lazy var recoveryFile = SessionRecoveryFile(directory: certificateDirectory.appendingPathComponent("Recovery", isDirectory: true))
+  private var recoveryTask: Task<Void, Never>?
+  private var recoveryCleanup: Task<Void, Never>?
+  private var recoveryGeneration: UInt64 = 0
+  private var checkpointRevision: UInt64?
+  private var ownsCheckpoint = false
   @Published private(set) var proxySettingsLoadMessage = "引擎未运行；规则将在开始抓包时加载。"
   @Published private(set) var proxySettingsLoadState: RuleLoadState = .stopped
   private var expectedSettingsDigest: String?
@@ -168,7 +178,16 @@ final class AppStore: ObservableObject {
   private var isPreparingToQuit = false
 
   private let flowStore = FlowStore()
+  @Published private(set) var recentHandshakeErrors: [String] = []
   private let engine = CaptureEngine()
+
+  func resendSocketMessage(flowID: String, kind: String, data: Data) throws {
+    guard flows.first(where: { $0.id == flowID })?.webSocket?.state == "open" else {
+      throw NSError(domain: "StarRaft.Socket", code: 1, userInfo: [NSLocalizedDescriptionKey: "连接已关闭"])
+    }
+    try engine.sendSocketMessage(flowID: flowID, kind: kind, data: data)
+  }
+
   private var refreshTask: Task<Void, Never>?
   private var exportTask: Task<Void, Error>?
   private var bodySaveTask: Task<Void, Error>?
@@ -199,6 +218,11 @@ final class AppStore: ObservableObject {
       if event.type == "breakpointError" {
         if let id = event.breakpointID { self.submittingBreakpoints.remove(id) }
         self.notice = "断点操作失败：" + (event.message ?? "命令被引擎拒绝。")
+        return
+      }
+      if event.type == "connectionDiagnostic", let message = event.message {
+        let time = Date().formatted(date: .omitted, time: .standard)
+        self.recentHandshakeErrors = Array((["\(time) · \(message)"] + self.recentHandshakeErrors).prefix(12))
         return
       }
       if event.type == "debugWarning" { self.notice = event.message; return }
@@ -282,6 +306,27 @@ final class AppStore: ObservableObject {
       guard !Task.isCancelled, let self, !self.isPreparingToQuit,
         !self.hasSessionOpenIntent, !self.localCaptureBusy,
         !self.localProxyRestoreNeeded, !self.isSessionBusy, self.state == .stopped else { return }
+      if self.recoveryEnabled {
+        let generation = self.recoveryGeneration
+        do {
+          let snapshot = try await self.recoveryFile.load()
+          guard !Task.isCancelled, !self.hasSessionOpenIntent, !self.isPreparingToQuit,
+            !self.isSessionBusy, self.state == .stopped, self.flows.isEmpty else { return }
+          if self.recoveryEnabled, self.recoveryGeneration == generation, let snapshot, !snapshot.isEmpty {
+            self.installSession(snapshot)
+            self.ownsCheckpoint = true
+            self.checkpointRevision = self.sessionRevision &+ 1
+            self.sessionRevision &+= 1
+            self.recoveryStatus = "已恢复上次会话"
+            self.notice = "已恢复上次异常退出前的 \(snapshot.count) 条记录。可保存会话或继续抓包。"
+            return
+          }
+        } catch {
+          self.recoveryStatus = "读取恢复快照失败：\(error.localizedDescription)"
+          self.notice = self.recoveryStatus
+          return
+        }
+      }
       self.start()
     }
   }
@@ -290,6 +335,7 @@ final class AppStore: ObservableObject {
   private func updateSessionDirtyState() {
     let changed = sessionRevision != savedRevision
     if hasUnsavedSessionChanges != changed { hasUnsavedSessionChanges = changed }
+    if changed { scheduleRecoverySnapshot() }
   }
   private func finishOpenSockets(reason: String) {
     if flowStore.flows.contains(where: { $0.webSocket?.state == "open" }) {
@@ -298,8 +344,9 @@ final class AppStore: ObservableObject {
     }
   }
   private func updateFilter() {
-    filteredFlows = FlowActions.filter(
+    let matches = FlowActions.filter(
       flows, query: search, method: methodFilter, status: statusFilter, host: hostFilter, protocolFilter: protocolFilter)
+    filteredFlows = annotationFilter == .all ? matches : matches.filter { annotationFilter.includes($0.annotation) }
     let identity = filteredFlows.map { TreeIdentity(id: $0.id, url: $0.effectiveURL) }
     if identity != filteredTreeIdentity {
       filteredTreeIdentity = identity
@@ -366,6 +413,7 @@ final class AppStore: ObservableObject {
     }
     proxySettingsLoadMessage = "等待引擎确认加载当前规则…"
     proxySettingsLoadState = .pending
+    recentHandshakeErrors = []
     engine.start(
       port: port, executable: enginePath.isEmpty ? nil : enginePath,
       confDirectory: certificateDirectory, proxySettingsFile: proxySettingsFile)
@@ -478,6 +526,7 @@ final class AppStore: ObservableObject {
   func prepareToQuit() async -> Bool {
     guard !isPreparingToQuit else { return false }
     isPreparingToQuit = true
+    defer { if !isPreparingToQuit { scheduleRecoverySnapshot() } }
     // A file panel has no worker yet. Let the user finish it before quitting.
     if (isSessionBusy && sessionTask == nil) || (isExporting && exportTask == nil) || (isSavingBody && bodySaveTask == nil) || (isExportingSocketMessages && socketExportTask == nil) {
       notice = "请先完成或取消当前文件选择，再退出星舟。"
@@ -525,10 +574,17 @@ final class AppStore: ObservableObject {
     localCaptureBusy = true
     let restored = await restoreLocalProxy()
     localCaptureBusy = false
-    if !restored { isPreparingToQuit = false }
+    if restored {
+      if ownsCheckpoint || recoveryTask != nil { clearRecoverySnapshot() }
+      await recoveryCleanup?.value
+    } else {
+      isPreparingToQuit = false
+      scheduleRecoverySnapshot()
+    }
     return restored
   }
   func shutdown() {
+    recoveryTask?.cancel()
     replayTask?.cancel()
     startupTask?.cancel()
     engine.shutdown()
@@ -561,6 +617,8 @@ final class AppStore: ObservableObject {
   }
 
   private func resetSession() {
+    if ownsCheckpoint || recoveryTask != nil { clearRecoverySnapshot() }
+    recentHandshakeErrors = []
     flowStore.clear()
     flows = []
     selectedID = nil
@@ -569,6 +627,80 @@ final class AppStore: ObservableObject {
     sessionRevision &+= 1
     savedRevision = sessionRevision
     sessionFileURL = nil
+  }
+
+  func setAnnotation(_ annotation: CaptureAnnotation, for id: String) {
+    guard !isPreparingToQuit, !isSessionBusy, flowStore.annotate(id, with: annotation) else { return }
+    sessionRevision &+= 1
+    flows = flowStore.flows
+  }
+
+  func setRecoveryEnabled(_ enabled: Bool) {
+    guard !isPreparingToQuit, enabled != recoveryEnabled else { return }
+    recoveryEnabled = enabled
+    UserDefaults.standard.set(enabled, forKey: "sessionRecoveryEnabled")
+    if enabled {
+      checkpointRevision = nil
+      recoveryStatus = "每 15 秒保存有变化的会话"
+      scheduleRecoverySnapshot()
+    } else {
+      clearRecoverySnapshot()
+    }
+  }
+
+  func clearRecoverySnapshot() {
+    recoveryTask?.cancel()
+    recoveryTask = nil
+    recoveryGeneration &+= 1
+    checkpointRevision = sessionRevision
+    ownsCheckpoint = false
+    let generation = recoveryGeneration
+    recoveryCleanup = Task { [weak self, recoveryFile] in
+      do {
+        try await recoveryFile.discard(generation: generation)
+        if self?.recoveryGeneration == generation { self?.recoveryStatus = "已清理恢复快照" }
+      } catch {
+        if self?.recoveryGeneration == generation {
+          self?.recoveryStatus = "清理恢复快照失败：\(error.localizedDescription)"
+          self?.notice = self?.recoveryStatus
+        }
+      }
+    }
+  }
+
+  private func scheduleRecoverySnapshot() {
+    guard recoveryEnabled, recoveryTask == nil, !isPreparingToQuit,
+      sessionRevision != savedRevision, checkpointRevision != sessionRevision, !flowStore.flows.isEmpty else { return }
+    let generation = recoveryGeneration
+    recoveryTask = Task { [weak self] in
+      do { try await Task.sleep(for: .seconds(15)) } catch { return }
+      guard let self, self.recoveryGeneration == generation else { return }
+      guard !self.isPreparingToQuit, self.sessionRevision != self.savedRevision else {
+        self.recoveryTask = nil
+        return
+      }
+      let revision = self.sessionRevision
+      self.ownsCheckpoint = true
+      do {
+        try await self.recoveryFile.save(self.flowStore.flows, generation: generation)
+        guard self.recoveryGeneration == generation else { return }
+        self.checkpointRevision = revision
+        self.recoveryStatus = "最近快照 " + Date().formatted(date: .omitted, time: .standard)
+      } catch {
+        guard self.recoveryGeneration == generation else { return }
+        let message = "自动保存失败：\(error.localizedDescription)"
+        if self.recoveryStatus != message { self.notice = message }
+        self.recoveryStatus = message
+      }
+      self.recoveryTask = nil
+      self.scheduleRecoverySnapshot()
+    }
+  }
+
+  private func installSession(_ restored: [CaptureFlow]) {
+    restored.forEach { flowStore.apply(.init(type: "request", flow: $0)) }
+    flowStore.finishOpenSockets(reason: "会话快照（非实时连接）")
+    flows = flowStore.flows
   }
 
   private func scheduleRefresh() {
@@ -699,6 +831,7 @@ final class AppStore: ObservableObject {
         switch result {
         case .success:
           self.savedRevision = revision
+          if revision == self.sessionRevision, self.ownsCheckpoint || self.recoveryTask != nil { self.clearRecoverySnapshot() }
           self.sessionFileURL = url
           self.rememberSession(url)
           self.notice = "已保存 \(snapshot.count) 条记录至 \(url.lastPathComponent)。"
@@ -761,13 +894,12 @@ final class AppStore: ObservableObject {
           // A quit request may be awaiting this worker. Replace atomically even
           // then; the UI-only clear guard must not turn replacement into append.
           self.resetSession()
-          restored.forEach { self.flowStore.apply(.init(type: "request", flow: $0)) }
-          self.flowStore.finishOpenSockets(reason: "会话快照（非实时连接）")
-          self.flows = self.flowStore.flows
+          self.installSession(restored)
           self.sessionFileURL = url
           self.savedRevision = self.sessionRevision
           self.rememberSession(url)
           self.search = ""; self.methodFilter = ""; self.statusFilter = ""; self.hostFilter = ""; self.protocolFilter = ""
+          self.annotationFilter = .all
           self.notice = "已打开 \(restored.count) 条记录，正文保留预算仍为 64 MiB。"
         case .failure(let error): self.notice = "打开会话失败：\(error.localizedDescription)"
         }

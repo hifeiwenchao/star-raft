@@ -7,6 +7,7 @@ struct URLTreeTable: NSViewRepresentable {
   @Binding var selectedID: String?
   @Binding var followLatest: Bool
   var requestStates: [String: RequestVisualState] = [:]
+  var annotations: [String: CaptureAnnotation] = [:]
   var liveNodeIDs: Set<String>? = nil
   var latestFlowID: String? = nil
   var onMap: ((String) -> Void)? = nil
@@ -14,17 +15,21 @@ struct URLTreeTable: NSViewRepresentable {
   var onMapDirectory: ((String) -> Void)? = nil
   var onRecording: ((String, Bool) -> Void)? = nil
   var onMapLocal: ((String) -> Void)? = nil
+  var onMock: ((String) -> Void)? = nil
   var onThrottle: (() -> Void)? = nil
 
   init(nodes: [FlowURLNode], selectedID: Binding<String?>, followLatest: Binding<Bool> = .constant(false),
-    requestStates: [String: RequestVisualState] = [:], liveNodeIDs: Set<String>? = nil, latestFlowID: String? = nil,
+    requestStates: [String: RequestVisualState] = [:], annotations: [String: CaptureAnnotation] = [:],
+    liveNodeIDs: Set<String>? = nil, latestFlowID: String? = nil,
     onMap: ((String) -> Void)? = nil, onExclude: ((String) -> Void)? = nil,
     onMapDirectory: ((String) -> Void)? = nil, onRecording: ((String, Bool) -> Void)? = nil,
-    onMapLocal: ((String) -> Void)? = nil, onThrottle: (() -> Void)? = nil) {
+    onMapLocal: ((String) -> Void)? = nil, onThrottle: (() -> Void)? = nil, onMock: ((String) -> Void)? = nil) {
+    self.onMock = onMock
     self.nodes = nodes
     _selectedID = selectedID
     _followLatest = followLatest
     self.requestStates = requestStates
+    self.annotations = annotations
     self.liveNodeIDs = liveNodeIDs
     self.latestFlowID = latestFlowID
     self.onMap = onMap
@@ -115,6 +120,7 @@ struct URLTreeTable: NSViewRepresentable {
     private var wasFollowing = false
     private var selectedDirectoryID: String?
     private var displayedRequestStates: [String: RequestVisualState] = [:]
+    private var displayedAnnotations: [String: CaptureAnnotation] = [:]
 
     init(parent: URLTreeTable) { self.parent = parent }
 
@@ -220,8 +226,9 @@ struct URLTreeTable: NSViewRepresentable {
         outline.deselectAll(nil)
       }
       refreshHighlights()
-      if displayedRequestStates != parent.requestStates {
+      if displayedRequestStates != parent.requestStates || displayedAnnotations != parent.annotations {
         displayedRequestStates = parent.requestStates
+        displayedAnnotations = parent.annotations
         // Status changes do not alter hierarchy. Patch visible cells without
         // reloadData, preserving selection, scroll anchors and highlight time.
         outline.enumerateAvailableRowViews { [weak self] _, row in
@@ -379,6 +386,12 @@ struct URLTreeTable: NSViewRepresentable {
         entry.isEnabled = enabled
         menu.addItem(entry)
       }
+      if let id = item.flowID, parent.onMock != nil {
+        let mock = NSMenuItem(title: "从响应创建 Mock…", action: #selector(createMock(_:)), keyEquivalent: "")
+        mock.target = self
+        mock.representedObject = id
+        menu.addItem(mock)
+      }
       let recording = NSMenuItem(title: "Recording · 录制规则", action: nil, keyEquivalent: "")
       let recordingMenu = NSMenu()
       recordingMenu.autoenablesItems = false
@@ -403,6 +416,9 @@ struct URLTreeTable: NSViewRepresentable {
         entry.isEnabled = parent.onRecording != nil
         menu.addItem(entry)
       }
+    }
+    @objc private func createMock(_ sender: NSMenuItem) {
+      if let id = sender.representedObject as? String { parent.onMock?(id) }
     }
     @objc private func mapLocal(_ sender: NSMenuItem) {
       if let source = sender.representedObject as? String { parent.onMapLocal?(source) }
@@ -474,12 +490,15 @@ struct URLTreeTable: NSViewRepresentable {
         cell.identifier = identifier
         let icon = NSImageView()
         let text = NSTextField(labelWithString: "")
+        let mark = cell.markIcon
+        mark.translatesAutoresizingMaskIntoConstraints = false
         icon.translatesAutoresizingMaskIntoConstraints = false
         text.translatesAutoresizingMaskIntoConstraints = false
         text.lineBreakMode = .byTruncatingTail
         text.maximumNumberOfLines = 1
         cell.addSubview(icon)
         cell.addSubview(text)
+        cell.addSubview(mark)
         cell.imageView = icon
         cell.textField = text
         NSLayoutConstraint.activate([
@@ -488,7 +507,11 @@ struct URLTreeTable: NSViewRepresentable {
           icon.widthAnchor.constraint(equalToConstant: 14),
           icon.heightAnchor.constraint(equalToConstant: 14),
           text.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 3),
-          text.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -3),
+          text.trailingAnchor.constraint(equalTo: mark.leadingAnchor),
+          mark.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -3),
+          mark.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+          mark.heightAnchor.constraint(equalToConstant: 11),
+          cell.markWidth,
           text.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
         ])
       }
@@ -511,12 +534,27 @@ struct URLTreeTable: NSViewRepresentable {
       }
       cell.requestState = state
       cell.imageView?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: state?.description)
-      cell.toolTip = (item.url ?? item.title) + (state.map { "\n状态：" + $0.description } ?? "")
-      cell.setAccessibilityHelp(state?.description)
+      let annotation = item.flowID.flatMap { parent.annotations[$0] }
+      let favorite = annotation?.isFavorite == true
+      let color = annotation?.color
+      let showMark = favorite || color != nil
+      cell.markWidth.constant = showMark ? 14 : 0
+      cell.markIcon.isHidden = !showMark
+      if showMark {
+        cell.markIcon.image = NSImage(systemSymbolName: favorite ? "star.fill" : "circle.fill",
+          accessibilityDescription: favorite ? "已收藏" : color?.title)
+        cell.markIcon.contentTintColor = color.map { NSColor($0.tint) } ?? .systemYellow
+      }
+      let details = [state?.description, favorite ? "已收藏" : nil, color?.title]
+        .compactMap { $0 }.joined(separator: " · ")
+      cell.toolTip = (item.url ?? item.title) + (details.isEmpty ? "" : "\n" + details)
+      cell.setAccessibilityHelp(details)
       cell.updateTint()
     }
 
     final class RequestCellView: NSTableCellView {
+      let markIcon = NSImageView()
+      lazy var markWidth = markIcon.widthAnchor.constraint(equalToConstant: 0)
       var requestState: RequestVisualState?
       override var backgroundStyle: NSView.BackgroundStyle {
         didSet { updateTint() }

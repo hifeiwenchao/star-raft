@@ -105,6 +105,14 @@ public enum EngineState: Equatable, Sendable {
     terminateOwnedProcess()
   }
 
+  func sendSocketMessage(flowID: String, kind: String, data: Data) throws {
+    guard state == .running, let commandDirectory, data.count <= 65536,
+      ["text", "binary"].contains(kind) else { throw RuntimeError.message("无法向此连接发送消息") }
+    let url = commandDirectory.appendingPathComponent("socket-" + UUID().uuidString + ".json")
+    let command = ["flowID": flowID, "kind": kind, "payload": data.base64EncodedString()]
+    try JSONEncoder().encode(command).write(to: url, options: .atomic)
+  }
+
   func resolveBreakpoint(id: String, command: Data) throws {
     guard state == .running, UUID(uuidString: id) != nil, let commandDirectory,
       command.count <= 4 * 1024 * 1024 else {

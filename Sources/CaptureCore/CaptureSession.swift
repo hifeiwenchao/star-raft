@@ -35,6 +35,9 @@ public enum CaptureSessionCodec {
     var ids = Set<String>()
     var socketBytes = 0
     for flow in flows {
+      guard (flow.annotation?.note.utf8.count ?? 0) <= CaptureAnnotation.maximumNoteBytes else {
+        throw SessionError(message: "请求备注超过 4 KiB。")
+      }
       guard !flow.id.isEmpty, ids.insert(flow.id).inserted else { throw SessionError(message: "会话含空记录编号或重复记录。") }
       guard (1...65535).contains(flow.port), validTime(flow.startedAt), flow.endedAt.map(validTime) ?? true else {
         throw SessionError(message: "会话包含无效端口或时间。")

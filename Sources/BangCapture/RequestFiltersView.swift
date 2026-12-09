@@ -6,7 +6,7 @@ struct RequestFiltersView: View {
   @EnvironmentObject private var store: AppStore
 
   private var hasFilters: Bool {
-    !store.protocolFilter.isEmpty || !store.methodFilter.isEmpty
+    store.annotationFilter != .all || !store.protocolFilter.isEmpty || !store.methodFilter.isEmpty
       || !store.statusFilter.isEmpty || !store.hostFilter.isEmpty
   }
 
@@ -36,6 +36,7 @@ struct RequestFiltersView: View {
       }
 
       HStack(spacing: 6) {
+        CaptureAnnotationFilterMenu()
         Image(systemName: "globe").foregroundStyle(.secondary)
         TextField("限定域名（可输入部分名称）", text: $store.hostFilter)
           .textFieldStyle(.plain).frame(minWidth: 0)
@@ -44,6 +45,7 @@ struct RequestFiltersView: View {
           store.methodFilter = ""
           store.statusFilter = ""
           store.hostFilter = ""
+          store.annotationFilter = .all
         } label: {
           Image(systemName: "arrow.counterclockwise").frame(width: 18, height: 20).contentShape(Rectangle())
         }.buttonStyle(.plain).foregroundStyle(.secondary)

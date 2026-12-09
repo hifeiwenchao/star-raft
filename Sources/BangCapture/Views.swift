@@ -3,6 +3,8 @@ import SwiftUI
 
 struct ContentView: View {
   @EnvironmentObject var store: AppStore
+  @State private var analysis: AnalysisSnapshot?
+  private struct AnalysisSnapshot: Identifiable { let id = UUID(); let flows: [CaptureFlow]; let selectedID: String? }
   @State private var detailTab = 0
   @State private var showRequestListHelp = false
   private var active: Bool { store.state == .running || store.state == .starting }
@@ -20,15 +22,18 @@ struct ContentView: View {
             label: { Label("没有匹配的请求", systemImage: "magnifyingglass") },
             description: { Text("当前筛选条件下没有请求，已有记录仍保留。") },
             actions: { Button("清除筛选") {
-              store.search = ""; store.methodFilter = ""; store.statusFilter = ""; store.hostFilter = ""; store.protocolFilter = ""
+              store.search = ""; store.methodFilter = ""; store.statusFilter = ""; store.hostFilter = ""; store.protocolFilter = ""; store.annotationFilter = .all
             } })
         } else {
           URLTreeTable(nodes: store.urlTree, selectedID: $store.selectedID,
             followLatest: $store.followLatest,
             requestStates: Dictionary(uniqueKeysWithValues: store.flows.map { ($0.id, RequestVisualState(flow: $0)) }),
+            annotations: Dictionary(uniqueKeysWithValues: store.filteredFlows.compactMap { flow in
+              flow.annotation.map { (flow.id, $0) }
+            }),
             liveNodeIDs: store.allURLNodeIDs, latestFlowID: store.filteredFlows.last?.id, onMap: store.prepareMapping, onExclude: store.prepareExclusion,
             onMapDirectory: store.prepareDirectoryMapping, onRecording: { store.prepareRecording($0, include: $1) },
-            onMapLocal: store.prepareLocalMapping, onThrottle: store.prepareThrottle)
+            onMapLocal: store.prepareLocalMapping, onThrottle: store.prepareThrottle, onMock: store.createMock)
         }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
         Divider()
@@ -138,6 +143,8 @@ struct ContentView: View {
           Button("重试恢复") { store.retryLocalProxyRestore() }.disabled(store.localCaptureBusy)
         }
         Menu {
+          Button("请求分析…") { analysis = AnalysisSnapshot(flows: store.flows, selectedID: store.selectedID) }
+            .disabled(store.flows.isEmpty)
           Button("代理规则…") { store.showProxySettings = true }
           Divider()
           Button("导出脱敏 HAR…") { store.exportHAR(redactSensitive: true) }
@@ -161,12 +168,24 @@ struct ContentView: View {
       ProxySettingsView()
     }.sheet(isPresented: Binding(get: { store.requestToEdit != nil }, set: { if !$0 { store.requestToEdit = nil } })) {
       if let draft = store.requestToEdit { RequestEditorView(draft: draft) { store.replayRequest($0) } }
+    }.sheet(item: $analysis) { snapshot in
+      CaptureAnalysisView(flows: snapshot.flows, selectedID: snapshot.selectedID) { id in
+        analysis = nil
+        guard store.flows.contains(where: { $0.id == id }) else { store.notice = "此请求已移出当前会话"; return }
+        if !store.filteredFlows.contains(where: { $0.id == id }) {
+          store.search = ""; store.methodFilter = ""; store.statusFilter = ""; store.hostFilter = ""
+          store.protocolFilter = ""; store.annotationFilter = .all
+        }
+        store.followLatest = false
+        store.selectedID = id
+        detailTab = 1
+      }
     }.sheet(isPresented: $store.showBreakpoints) {
       BreakpointView()
     }.frame(minWidth: 900, minHeight: 600)
   }
   private var hasRequestFilters: Bool {
-    !store.search.isEmpty || !store.hostFilter.isEmpty || !store.protocolFilter.isEmpty
+    store.annotationFilter != .all || !store.search.isEmpty || !store.hostFilter.isEmpty || !store.protocolFilter.isEmpty
       || !store.methodFilter.isEmpty || !store.statusFilter.isEmpty
   }
   @ViewBuilder private var statusBanner: some View {
@@ -342,6 +361,7 @@ struct ConnectionView: View {
   @State var platform = 0
   @State private var target = 0
   @State private var showCertificateGuide = false
+  @State private var showSocketHelp = false
   private var configurationLocked: Bool {
     store.state == .running || store.state == .starting || store.state == .stopping
   }
@@ -424,6 +444,26 @@ struct ConnectionView: View {
               : "在手机浏览器打开 http://mitm.it 下载 Android 证书，到系统「安全」设置中将其安装为 CA 证书。Android 7 及以上的 App 通常不信任用户 CA，需在待调试 App 的调试网络配置中显式允许。不同手机菜单名称可能不同。"
           )
           HStack {
+            Button("长连接诊断") { showSocketHelp = true }
+              .popover(isPresented: $showSocketHelp) {
+                VStack(alignment: .leading, spacing: 9) {
+                  Text("WebSocket 连接诊断").font(.headline)
+                  Text("重新打开手机 App 建立新连接。在请求树筛选 WebSocket，选择请求后查看「连接诊断」或「消息」。")
+                  Divider()
+                  Text("本次抓包观察到的 TLS 错误").font(.subheadline.bold())
+                  if store.recentHandshakeErrors.isEmpty {
+                    Text("尚未观察到 TLS 错误。若树中也没有握手请求，请确认手机 App 使用了 Wi-Fi 代理，以及 Recording 规则包含该域名。")
+                  } else {
+                    ScrollView {
+                      VStack(alignment: .leading, spacing: 6) {
+                        ForEach(store.recentHandshakeErrors.indices, id: \.self) { index in
+                          Text(verbatim: store.recentHandshakeErrors[index])
+                        }
+                      }
+                    }.frame(maxHeight: 180)
+                  }
+                }.font(.callout).padding().frame(width: 350).textSelection(.enabled)
+              }
             Label("证书入口", systemImage: "checkmark.shield")
             Text("http://mitm.it").font(.system(.body, design: .monospaced))
             Spacer()

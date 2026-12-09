@@ -29,7 +29,7 @@ public struct CaptureLocationRule: Codable, Identifiable, Equatable, Sendable {
   }
 }
 
-public struct ProxySettings: Codable, Equatable, Sendable {
+public struct RuleConfiguration: Codable, Equatable, Sendable {
   public var mappingEnabled: Bool
   public var mappings: [URLMappingRule]
   public var includes: [CaptureLocationRule]
@@ -37,8 +37,9 @@ public struct ProxySettings: Codable, Equatable, Sendable {
   public var localMappings: [LocalMappingRule]
   public var breakpoints: [BreakpointRule]
   public var throttle: ThrottleSettings
+  public var rewrites: [RewriteRule]
 
-  public init(mappingEnabled: Bool = false, mappings: [URLMappingRule] = [], includes: [CaptureLocationRule] = [], excludes: [CaptureLocationRule] = [], localMappings: [LocalMappingRule] = [], breakpoints: [BreakpointRule] = [], throttle: ThrottleSettings = ThrottleSettings()) {
+  public init(mappingEnabled: Bool = false, mappings: [URLMappingRule] = [], includes: [CaptureLocationRule] = [], excludes: [CaptureLocationRule] = [], localMappings: [LocalMappingRule] = [], breakpoints: [BreakpointRule] = [], throttle: ThrottleSettings = ThrottleSettings(), rewrites: [RewriteRule] = []) {
     self.mappingEnabled = mappingEnabled
     self.mappings = mappings
     self.includes = includes
@@ -46,10 +47,11 @@ public struct ProxySettings: Codable, Equatable, Sendable {
     self.localMappings = localMappings
     self.breakpoints = breakpoints
     self.throttle = throttle
+    self.rewrites = rewrites
   }
 
   private enum CodingKeys: String, CodingKey {
-    case mappingEnabled, mappings, includes, excludes, localMappings, breakpoints, throttle
+    case mappingEnabled, mappings, includes, excludes, localMappings, breakpoints, throttle, rewrites
   }
 
   public init(from decoder: Decoder) throws {
@@ -60,10 +62,16 @@ public struct ProxySettings: Codable, Equatable, Sendable {
     excludes = try c.decodeIfPresent([CaptureLocationRule].self, forKey: .excludes) ?? []
     localMappings = try c.decodeIfPresent([LocalMappingRule].self, forKey: .localMappings) ?? []
     breakpoints = try c.decodeIfPresent([BreakpointRule].self, forKey: .breakpoints) ?? []
+    rewrites = try c.decodeIfPresent([RewriteRule].self, forKey: .rewrites) ?? []
     throttle = try c.decodeIfPresent(ThrottleSettings.self, forKey: .throttle) ?? ThrottleSettings()
   }
 
   public func validate() throws {
+    for (index, rule) in rewrites.enumerated() {
+      let label = "第\(index + 1)条改写规则"
+      try Self.validateLocation(rule.location, label: label)
+      try rule.validate(label: label)
+    }
     for (index, rule) in localMappings.enumerated() {
       let label = "第\(index + 1)条本地映射"
       try Self.validateURL(rule.fromURL, source: true, label: label + "的来源 URL")
@@ -117,7 +125,7 @@ public struct ProxySettings: Codable, Equatable, Sendable {
     let query: String
 
     init?(_ value: String) {
-      guard (try? ProxySettings.validateURL(value, source: true, label: "")) != nil,
+      guard (try? RuleConfiguration.validateURL(value, source: true, label: "")) != nil,
         let parts = URLComponents(string: value), let scheme = parts.scheme?.lowercased(),
         var host = parts.host?.lowercased() else { return nil }
       while host.hasSuffix(".") { host.removeLast() }

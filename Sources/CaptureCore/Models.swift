@@ -64,9 +64,11 @@ public struct CaptureFlow: Codable, Identifiable, Hashable, Sendable {
   public var responseBody: CapturedBody?
   public var error: String?
   public var mappedURL: String?
+  public var socketDiagnostics: SocketDiagnostics?
   public var webSocket: WebSocketInfo?
   public var socketMessages: [SocketMessage]?
   public var socketDroppedMessages: Int?
+  public var annotation: CaptureAnnotation?
 
   /// The destination actually used by the proxy, retaining the original URL separately.
   public var effectiveURL: String { mappedURL ?? url }
@@ -165,6 +167,16 @@ public final class FlowStore {
     unretainedRequestCount = 0
   }
 
+  @discardableResult
+  public func annotate(_ id: String, with annotation: CaptureAnnotation) -> Bool {
+    guard let index = flows.firstIndex(where: { $0.id == id }),
+      annotation.note.utf8.count <= CaptureAnnotation.maximumNoteBytes else { return false }
+    let value: CaptureAnnotation? = annotation.isEmpty ? nil : annotation
+    guard flows[index].annotation != value else { return false }
+    flows[index].annotation = value
+    return true
+  }
+
   /// Stops representing a persisted or interrupted connection as live. This does
   /// not claim a protocol close frame was received, so closeCode remains nil.
   public func finishOpenSockets(at timestamp: Double = Date().timeIntervalSince1970, reason: String) {
@@ -193,6 +205,7 @@ public final class FlowStore {
     if let index = flows.firstIndex(where: { $0.id == incoming.id }) {
       retainedBodyBytes -= bodyBytes(flows[index])
       var merged = incoming
+      merged.annotation = flows[index].annotation
       merged.socketMessages = flows[index].socketMessages ?? incoming.socketMessages
       merged.socketDroppedMessages = flows[index].socketDroppedMessages ?? incoming.socketDroppedMessages
       merged.webSocket = incoming.webSocket ?? flows[index].webSocket

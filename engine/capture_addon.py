@@ -2,6 +2,8 @@
 import asyncio
 import base64
 import codecs
+import copy
+import re
 import hashlib
 import json
 import os
@@ -395,6 +397,69 @@ class Location:
                 and (not self.query or parsed.query == self.query))
 
 
+class RewriteRule:
+    reserved_headers = {"content-length", "transfer-encoding", "content-encoding", "connection",
+                        "upgrade", "host", "trailer", "te", "proxy-connection"}
+
+    def __init__(self, row):
+        self.location = Location(row["location"])
+        self.stage, self.target, self.action = row["stage"], row["target"], row["action"]
+        self.key, self.value = row["key"], row["value"]
+        if ("?" in row["location"] or self.stage not in ("request", "response")
+                or self.target not in ("header", "query", "json") or self.action not in ("set", "remove")
+                or not isinstance(self.key, str) or not self.key or not isinstance(self.value, str)):
+            raise ValueError("Invalid rewrite rule")
+        if self.target == "header":
+            if (not re.fullmatch(r"[A-Za-z0-9!#$%&'*+.^_`|~-]+", self.key)
+                    or self.key.lower() in self.reserved_headers
+                    or self.action == "set" and not re.fullmatch(r"[\t -~]*", self.value)):
+                raise ValueError("Invalid rewrite header")
+        elif self.target == "query" and self.stage != "request":
+            raise ValueError("Query rewrites require the request stage")
+        elif self.target == "json":
+            if not self.key.startswith("/") or re.search(r"~(?![01])", self.key):
+                raise ValueError("Invalid JSON pointer in rewrite rule")
+            self.pointer = [part.replace("~1", "/").replace("~0", "~") for part in self.key[1:].split("/")]
+            if self.action == "set":
+                self.json_value = self.parse_json(self.value)
+
+    @staticmethod
+    def parse_json(value):
+        def invalid_constant(token):
+            raise ValueError("Invalid JSON constant")
+        return json.loads(value, parse_constant=invalid_constant)
+
+    def apply_field(self, message):
+        fields = message.headers if self.target == "header" else message.query
+        if self.action == "remove":
+            if self.key in fields:
+                del fields[self.key]
+        else:
+            fields[self.key] = self.value
+
+    def apply_json(self, document):
+        parent = document
+        for i, token in enumerate(self.pointer):
+            if isinstance(parent, list):
+                if not re.fullmatch(r"0|[1-9][0-9]*", token) or len(token) > 12 or int(token) >= len(parent):
+                    return False
+                token = int(token)
+            elif not isinstance(parent, dict):
+                return False
+            if i == len(self.pointer) - 1:
+                if self.action == "remove":
+                    if isinstance(parent, dict) and token not in parent:
+                        return False
+                    del parent[token]
+                else:
+                    parent[token] = copy.deepcopy(self.json_value)
+                return True
+            if isinstance(parent, dict) and token not in parent:
+                return False
+            parent = parent[token]
+        return False
+
+
 class Mapping:
     def __init__(self, row):
         self.source = Location(row["fromURL"], require_scheme=True)
@@ -499,6 +564,7 @@ class ProxySettings:
         self.mappings = self._rows(value, "mappings", Mapping)
         self.local_mappings = self._rows(value, "localMappings", LocalMapping)
         self.breakpoints = self._rows(value, "breakpoints", BreakpointRule)
+        self.rewrites = self._rows(value, "rewrites", RewriteRule)
         throttle = value.get("throttle", {})
         if not isinstance(throttle, dict) or type(throttle.get("enabled", False)) is not bool:
             raise ValueError("Invalid throttle settings")
@@ -640,6 +706,7 @@ class CaptureAddon:
         self.settings_task = None
         directory = os.environ.get("STAR_RAFT_COMMAND_DIRECTORY")
         self.command_directory = Path(directory) if directory else None
+        self.active_sockets = weakref.WeakValueDictionary()
         self.pending_breakpoints = set()
         self.breakpoint_buffers = set()
         self._breakpoint_finalizers = {}
@@ -697,26 +764,94 @@ class CaptureAddon:
             rule.on_request and rule.location.matches(original_url) for rule in settings.breakpoints)
         flow.metadata["capture_break_response"] = not certificate and any(
             rule.on_response and rule.location.matches(original_url) for rule in settings.breakpoints)
+        if not certificate and settings.rewrites:
+            for stage in ("request", "response"):
+                matches = [rule for rule in settings.rewrites if rule.stage == stage and rule.location.matches(original_url)]
+                if matches:
+                    flow.metadata["rewrite_rules_" + stage] = matches
+            self._prepare_rewrites(flow, "request")
         self._stream(flow, "request")
         if self._records(flow):
             self._emit("request", flow)
 
+    def _prepare_rewrites(self, flow, stage):
+        rules = flow.metadata.pop("rewrite_rules_" + stage, ())
+        if not rules:
+            return
+        message = getattr(flow, stage)
+        previous_url = flow.request.url
+        body_rules = []
+        for rule in rules:
+            if rule.target == "json":
+                body_rules.append(rule)
+            else:
+                rule.apply_field(message)
+        if stage == "request" and flow.request.url != previous_url:
+            flow.metadata["capture_mapped_url"] = flow.request.url
+        mime = message.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        if body_rules and (mime == "application/json" or mime.endswith("+json")):
+            if stage == "response" and (flow.request.method == "HEAD" or message.status_code in (204, 205, 304)):
+                return
+            if message.stream is True or "content-range" in message.headers:
+                self.writer.submit({"type": "debugWarning", "message": "已跳过 JSON 改写：正文正在流式转发或仅包含部分范围"})
+                return
+            length = message.headers.get("content-length", "")
+            if length.isascii() and length.isdecimal() and (len(length) > 15 or int(length) > MAX_BODY):
+                self.writer.submit({"type": "debugWarning", "message": "已跳过 JSON 改写：正文超过 1 MiB"})
+                return
+            flow.metadata["rewrite_json_" + stage] = body_rules
+
+    def _apply_json_rewrites(self, flow, stage):
+        rules = flow.metadata.pop("rewrite_json_" + stage, ())
+        if not rules:
+            return
+        message = getattr(flow, stage)
+        raw = message.raw_content
+        try:
+            if raw is None or len(raw) > MAX_BODY:
+                raise ValueError("正文未完整缓冲或超过 1 MiB")
+            collector = RewriteBodyCollector(message.headers.get("content-encoding", ""))
+            collector(raw)
+            if raw:
+                collector(b"")
+            if collector.binary or collector.reason:
+                raise ValueError("正文编码无法解码")
+            document = RewriteRule.parse_json(collector.sample)
+            changed = False
+            for rule in rules:
+                if rule.apply_json(document):
+                    changed = True
+            if not changed:
+                return
+            encoded = json.dumps(document, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+            if len(encoded) > MAX_BODY:
+                raise ValueError("改写后超过 1 MiB")
+            message.content = encoded
+            for key in ("etag", "content-md5", "digest", "content-digest", "repr-digest"):
+                message.headers.pop(key, None)
+        except (ValueError, UnicodeError, RecursionError, TypeError) as error:
+            self.writer.submit({"type": "debugWarning", "message": "已跳过 JSON 改写：" + str(error)})
+
     def responseheaders(self, flow):
+        self._prepare_rewrites(flow, "response")
         self._stream(flow, "response")
         if self._records(flow):
             self._emit("update", flow)
 
     def _stream(self, flow, side):
-        if flow.metadata.get("capture_break_" + side):
+        if flow.metadata.get("capture_break_" + side) or flow.metadata.get("rewrite_json_" + side):
             key = (flow.id, side)
             if len(self.breakpoint_buffers) < 32:
                 self.breakpoint_buffers.add(key)
                 self._breakpoint_finalizers[key] = weakref.finalize(
                     flow, self._release_breakpoint_buffer, key)
+                if flow.metadata.get("rewrite_json_" + side):
+                    flow.metadata["rewrite_buffered_" + side] = True
                 getattr(flow, side).stream = False
                 return
             flow.metadata["capture_break_" + side] = False
-            self.writer.submit({"type":"debugWarning", "message":"已跳过断点：同时缓冲的正文已达到 32 个上限"})
+            flow.metadata.pop("rewrite_json_" + side, None)
+            self.writer.submit({"type":"debugWarning", "message":"已跳过正文调试：同时缓冲的正文已达到 32 个上限"})
         if not self._records(flow):
             # Excluded traffic still streams transparently; do not let mitmproxy
             # buffer an unbounded download or hold SSE until EOF. Its certificate
@@ -741,7 +876,7 @@ class CaptureAddon:
         self._install_pacing()
         self._emit("ready")
         self.settings.get()
-        if self.settings.path:
+        if self.settings.path or self.command_directory:
             try:
                 loop = asyncio.get_running_loop()
             except RuntimeError:
@@ -752,6 +887,32 @@ class CaptureAddon:
         while True:
             await asyncio.sleep(1)
             self.settings.get()
+            if self.command_directory:
+                self._read_socket_commands()
+
+    def _read_socket_commands(self):
+        from itertools import islice
+        from mitmproxy import ctx
+        for path in islice(self.command_directory.glob("socket-*.json"), 16):
+            try:
+                with path.open("rb") as source:
+                    data = source.read(96 * 1024 + 1)
+                path.unlink()
+                if len(data) > 96 * 1024:
+                    raise ValueError("命令过大")
+                command = json.loads(data)
+                flow = self.active_sockets.get(command["flowID"])
+                if flow is None or not flow.live or flow.websocket.timestamp_end is not None:
+                    raise ValueError("连接已关闭")
+                content = base64.b64decode(command["payload"], validate=True)
+                kind = command["kind"]
+                if kind not in ("text", "binary") or len(content) > MAX_SOCKET_MESSAGE:
+                    raise ValueError("消息格式或大小无效")
+                if kind == "text":
+                    content.decode("utf-8")
+                ctx.master.commands.call("inject.websocket", flow, False, content, kind == "text")
+            except (ValueError, KeyError, TypeError, OSError, RuntimeError) as exc:
+                self.writer.submit({"type": "debugWarning", "message": "WebSocket 重发失败：" + str(exc)})
 
     def _install_pacing(self):
         # mitmproxy 12's HTTP streaming callback cannot await. The pinned adapter
@@ -796,6 +957,7 @@ class CaptureAddon:
         self.writer.close()
 
     def request(self, flow):
+        self._apply_json_rewrites(flow, "request")
         settings = self.settings.current.throttle
         delay = settings["latencyMilliseconds"] / 1000 if settings["enabled"] and not _certificate(flow) else 0
         if flow.metadata.get("capture_break_request") or delay:
@@ -816,6 +978,8 @@ class CaptureAddon:
             self._emit("update", flow)
 
     def response(self, flow):
+        self._prepare_rewrites(flow, "response")
+        self._apply_json_rewrites(flow, "response")
         if flow.metadata.get("capture_break_response"):
             return self._response_debug(flow)
         self._response_complete(flow)
@@ -833,7 +997,9 @@ class CaptureAddon:
             self._release(flow)
 
     def _capture_buffered(self, flow, stage):
-        if not flow.metadata.get("capture_break_" + stage) and not flow.metadata.get("capture_local"):
+        if not self._records(flow):
+            return
+        if not flow.metadata.get("capture_break_" + stage) and not flow.metadata.get("capture_local") and not flow.metadata.get("rewrite_buffered_" + stage):
             return
         message = getattr(flow, stage)
         if message is None or message.raw_content is None or "capture_" + stage in flow.metadata:
@@ -993,9 +1159,28 @@ class CaptureAddon:
             self._emit("error", flow)
             self._release(flow)
 
+    def tls_failed_client(self, data):
+        self._report_tls_failure(data, "客户端 TLS")
+
+    def tls_failed_server(self, data):
+        self._report_tls_failure(data, "上游 TLS")
+
+    def _report_tls_failure(self, data, stage):
+        address = data.context.server.address
+        if not address:
+            return
+        host, port = address
+        authority = f"[{host}]" if ":" in host else host
+        if host == "mitm.it" or not self.settings.current.records(f"https://{authority}:{port}/"):
+            return
+        reason = str(data.conn.error or "握手未完成")[:240]
+        self.writer.submit({"type": "connectionDiagnostic", "message": f"{authority}:{port} · {stage} · {reason}"})
+
     def websocket_start(self, flow):
         protocol = flow.response.headers.get("sec-websocket-protocol", "").strip().lower()
         flow.metadata["capture_websocket"] = {"state": "open", "subprotocol": protocol or None}
+        if self._records(flow):
+            self.active_sockets[flow.id] = flow
         flow.metadata["capture_ws_sequence"] = 0
         if self._records(flow) and protocol in ("mqtt", "mqttv3.1", "mqttv3.1.1"):
             if len(self.mqtt_decoders) < 16:
@@ -1036,6 +1221,7 @@ class CaptureAddon:
         flow.websocket.messages.clear()
 
     def websocket_end(self, flow):
+        self.active_sockets.pop(flow.id, None)
         if flow.websocket is None:
             return
         flow.metadata["capture_websocket"] = {
@@ -1089,8 +1275,20 @@ class CaptureAddon:
                 "responseBody": _body(response, flow.metadata.get("capture_response")),
                 "error": flow.error.msg if flow.error else None,
                 "mappedURL": flow.metadata.get("capture_mapped_url"),
+
             }
+            if "capture_websocket" in flow.metadata or request.headers.get("upgrade", "").lower() == "websocket":
+                client = getattr(flow, "client_conn", None)
+                server = getattr(flow, "server_conn", None)
+                event["flow"]["socketDiagnostics"] = {
+                    "clientConnected": getattr(client, "timestamp_start", None),
+                    "clientTLS": getattr(client, "timestamp_tls_setup", None),
+                    "serverConnected": getattr(server, "timestamp_tcp_setup", None),
+                    "serverTLS": getattr(server, "timestamp_tls_setup", None),
+                    "responseAt": getattr(response, "timestamp_start", None),
+                }
             event["flow"].update(flow.metadata.get("capture_original", {}))
+
             if "capture_websocket" in flow.metadata:
                 event["flow"]["webSocket"] = flow.metadata["capture_websocket"]
                 event["flow"]["endedAt"] = flow.metadata["capture_websocket"].get("endedAt")
@@ -1232,6 +1430,13 @@ class BodyCollector:
                         self.pending_progress = loop.call_later(
                             0.2 - (now - self.last_progress), self.publish_progress)
         return chunk
+
+
+class RewriteBodyCollector(BodyCollector):
+    def retain(self, decoded):
+        if self.size + len(decoded) > MAX_BODY:
+            raise ValueError("解压后的正文超过 1 MiB")
+        super().retain(decoded)
 
 
 addons = [CaptureAddon()]

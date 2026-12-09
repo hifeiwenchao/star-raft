@@ -8,6 +8,7 @@ import SwiftUI
 struct SocketMessagesView: View {
   @EnvironmentObject private var store: AppStore
   let flow: CaptureFlow
+  @State private var resend: SocketMessage?
   @State private var reading = SocketMessagesReading()
   @State private var followLatest = false
   @State private var filteredMessages: [SocketMessage] = []
@@ -70,6 +71,9 @@ struct SocketMessagesView: View {
         if reading.isPaused { Text("显示已暂停，抓包继续").foregroundStyle(.orange) }
         Spacer(minLength: 0)
         Text("\(rows.count) 条匹配").foregroundStyle(.secondary)
+        Button("编辑并重发…") { resend = selected }
+          .disabled(store.state != .running || flow.webSocket?.state != "open" ||
+            selected?.fromClient != true || selected?.truncated != false)
         Button("导出消息 JSON…") { store.exportSocketMessages(flow, messages: filteredMessages) }
           .disabled(filtering || preparedKey != filterKey || filteredMessages.isEmpty || store.isExportingSocketMessages)
           .help("导出当前显示的筛选结果；包含原始消息内容，请妥善保存。")
@@ -96,6 +100,7 @@ struct SocketMessagesView: View {
         .font(.system(size: 10)).foregroundStyle(.secondary)
         .padding(.horizontal, 10).padding(.vertical, 5).frame(maxWidth: .infinity, alignment: .leading).background(.bar)
     }
+    .sheet(item: $resend) { SocketResendEditor(flowID: flow.id, message: $0) }
     .onChange(of: flow.id) { _, _ in
       reading.resume()
       selectedID = nil

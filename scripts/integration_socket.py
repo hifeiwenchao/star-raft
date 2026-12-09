@@ -120,6 +120,9 @@ def main():
         proxy_port, events, all_events = reserve_port(), queue.Queue(), []
         conf = folder / "ca"
         environment = os.environ.copy()
+        commands = folder / "commands"
+        commands.mkdir(mode=0o700)
+        environment["STAR_RAFT_COMMAND_DIRECTORY"] = str(commands)
         environment["PYTHONDONTWRITEBYTECODE"] = "1"
         proc = subprocess.Popen([str(Path(sys.executable).with_name("mitmdump")), "-q", "-s",
             str(ROOT / "engine/capture_addon.py"), "--listen-host", "127.0.0.1", "--listen-port", str(proxy_port),
@@ -144,6 +147,18 @@ def main():
             raise AssertionError("Capture timeout")
         try:
             wait_for(lambda item: item["type"] == "ready")
+            with socket.create_connection(("127.0.0.1", proxy_port), timeout=10) as failed:
+                port = secure.server_address[1]
+                failed.sendall(f"CONNECT localhost:{port} HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n".encode())
+                assert b"200" in headers(failed).split(b"\r\n", 1)[0]
+                try:
+                    ssl.create_default_context().wrap_socket(failed, server_hostname="localhost")
+                except ssl.SSLCertVerificationError:
+                    pass
+                else:
+                    raise AssertionError("Untrusted temporary CA accepted")
+            failure = wait_for(lambda item: item["type"] == "connectionDiagnostic")
+            assert "客户端 TLS" in failure["message"] and f":{port}" in failure["message"]
             for tls, mqtt in ((False, False), (True, False), (False, True), (True, True)):
                 server = secure if tls else plain
                 port = server.server_address[1]
@@ -170,6 +185,19 @@ def main():
                     for opcode, content in ((1, b'{"hello":"socket"}'), (2, b"\0\xffbinary"), (1, b"x" * 100000)):
                         send_frame(connection, opcode, content, masked=True)
                         assert read_frame(connection) == (opcode, content)
+                opened = wait_for(lambda e: e.get("flow", {}).get("webSocket", {}).get("state") == "open")
+                handshake = opened["flow"]["socketDiagnostics"]
+                assert handshake["clientConnected"] and handshake["serverConnected"] and handshake["responseAt"]
+                if tls:
+                    assert handshake["clientTLS"] and handshake["serverTLS"]
+                if not mqtt:
+                    for opcode, content in ((1, b"edited text"), (2, bytes([0, 255, 0]))):
+                        command = {"flowID": opened["flow"]["id"], "kind": "text" if opcode == 1 else "binary",
+                                   "payload": base64.b64encode(content).decode()}
+                        staging = commands / "draft"
+                        staging.write_text(json.dumps(command))
+                        staging.replace(commands / "socket-replay.json")
+                        assert read_frame(connection) == (opcode, content)
                 send_frame(connection, 8, struct.pack("!H", 1000) + b"done", masked=True)
                 assert read_frame(connection)[0] == 8
                 connection.close()
@@ -177,12 +205,12 @@ def main():
                 assert closed["flow"]["webSocket"]["closeCode"] == 1000
                 print("PASS", "wss" if tls else "ws", "+ MQTT" if mqtt else "text/binary/large", "bidirectional forwarding and close")
             messages = [item["socketMessage"] for item in all_events if item["type"] == "webSocketMessage"]
-            assert len(messages) == 24, len(messages)
+            assert len(messages) == 32, len(messages)
             assert any(item.get("truncated") and item["byteCount"] == 100000 for item in messages)
             assert any(packet.get("topic") == "t" and packet.get("qos") == 1 for item in messages for packet in item.get("mqtt", []))
             assert any(packet.get("topics") == ["a/#"] for item in messages for packet in item.get("mqtt", []))
             assert not any(item["type"] == "captureWarning" for item in all_events)
-            print("PASS 24 incremental messages, MQTT split/coalesced Topic/QoS/subscription, capped capture, no loss warnings")
+            print("PASS 32 incremental messages including live text/binary resend, MQTT split/coalesced Topic/QoS/subscription, capped capture, no loss warnings")
         finally:
             proc.terminate()
             try: proc.wait(timeout=5)

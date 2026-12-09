@@ -35,6 +35,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers['Content-Length']))
         self.send_response(200)
+        if self.path.startswith('/rewrite'):
+            payload = {'body': json.loads(body), 'path': self.path, 'header': self.headers['X-Debug']}
+            body = json.dumps(payload).encode()
+            self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length',str(len(body)))
         self.end_headers(); self.wfile.write(body)
 
@@ -48,7 +52,15 @@ def main():
         with socket.socket() as sock:
             sock.bind(('127.0.0.1',0)); port=sock.getsockname()[1]
         upstream = f'http://127.0.0.1:{server.server_port}'
-        settings.write_text(json.dumps({'localMappings':[{'id':'local','fromURL':'http://local.invalid/*','filePath':str(local)}],
+        rewrite_location = upstream + '/rewrite'
+        def rewrite(stage, target, key, value):
+            return {'id': stage + key, 'location': rewrite_location, 'stage': stage, 'target': target,
+                    'key': key, 'action': 'set', 'value': value}
+        rewrites = [rewrite('request', 'query', 'page', '2'),
+                    rewrite('request', 'header', 'X-Debug', 'test'),
+                    rewrite('request', 'json', '/name', '"modified"'),
+                    rewrite('response', 'json', '/result', 'false')]
+        settings.write_text(json.dumps({'rewrites': rewrites, 'localMappings':[{'id':'local','fromURL':'http://local.invalid/*','filePath':str(local)}],
             'breakpoints':[{'id':'break','location':upstream+'/edit','onRequest':True,'onResponse':True}],
             'throttle':{'enabled':True,'latencyMilliseconds':100,'uploadBytesPerSecond':32768,'downloadBytesPerSecond':32768}}))
         env=dict(os.environ,STAR_RAFT_PROXY_SETTINGS=str(settings),STAR_RAFT_COMMAND_DIRECTORY=str(commands))
@@ -61,10 +73,10 @@ def main():
                 except ValueError: pass
         threading.Thread(target=output,daemon=True).start()
         threading.Thread(target=lambda:errors.extend(process.stderr),daemon=True).start()
-        def fetch(path,method='GET',body=None):
+        def fetch(path,method='GET',body=None,headers=None):
             connection=http.client.HTTPConnection('127.0.0.1',port,timeout=15)
             started=time.monotonic()
-            connection.request(method,path,body=body)
+            connection.request(method,path,body=body,headers=headers or {})
             response=connection.getresponse(); content=response.read(); connection.close()
             return response.status,content,time.monotonic()-started
         def websocket_echo():
@@ -92,6 +104,11 @@ def main():
             wait('ready')
             status,content,_=fetch('http://local.invalid/image')
             assert status==200 and content==local.read_bytes(),(status,content,errors)
+            status, content, _ = fetch(upstream + '/rewrite?page=1', 'POST', b'{"name":"original"}',
+                                       {'Content-Type': 'application/json'})
+            assert status == 200 and json.loads(content) == {
+                'body': {'name': 'modified'}, 'path': '/rewrite?page=2', 'header': 'test', 'result': False
+            }, (status, content, errors)
             with ThreadPoolExecutor(3) as pool:
                 editing=pool.submit(fetch,upstream+'/edit','POST',b'old')
                 for stage in ('request','response'):
@@ -116,7 +133,7 @@ def main():
             # consume its first small HTTP header under the old rate.
             huge=fetch(upstream+'/huge')
             assert huge[0]==200 and len(huge[1])==17*1024*1024
-            print(json.dumps({'WebSocket32768EchoSeconds':round(ws_seconds,3),'largeStreaming':'17MiB passed','MapLocal' :'passed','breakpointEdits':'passed','concurrentSmallSeconds':round(small_result[2],3),'download32768Seconds':round(large_result[2],3),'uploadAndEcho32768Seconds':round(uploaded[2],3)}))
+            print(json.dumps({'WebSocket32768EchoSeconds':round(ws_seconds,3),'largeStreaming':'17MiB passed','MapLocal' :'passed', 'Rewrite': 'passed','breakpointEdits':'passed','concurrentSmallSeconds':round(small_result[2],3),'download32768Seconds':round(large_result[2],3),'uploadAndEcho32768Seconds':round(uploaded[2],3)}))
         finally:
             process.terminate()
             try:process.wait(timeout=5)

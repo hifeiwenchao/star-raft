@@ -35,12 +35,14 @@ struct ProxySettingsView: View {
           Text("Map Local").tag(2)
           Text("断点").tag(3)
           Text("弱网").tag(4)
+          Text("Rewrite").tag(5)
         }.pickerStyle(.segmented).frame(width: 570)
       }.padding(20)
       Divider()
       VStack(alignment: .leading, spacing: 12) {
         if page == 0 { mappingsPage }
         else if page == 1 { recordingSettings }
+        else if page == 5 { RewriteSettingsView(rules: $draft.rewrites).id(draft.environmentName) }
         else { DebugSettingsPages(settings: $draft, page: page) }
         VStack(alignment: .leading, spacing: 5) {
           Label(hasUnsavedChanges ? "草稿：有未保存的修改，尚未提交给引擎" : "草稿：与已保存配置一致", systemImage: hasUnsavedChanges ? "pencil.circle.fill" : "checkmark.circle")
@@ -56,6 +58,7 @@ struct ProxySettingsView: View {
       }.padding(20).frame(maxWidth: .infinity, maxHeight: .infinity)
       Divider()
       HStack {
+        RuleEnvironmentPicker(settings: $draft)
         Button("导入配置…", action: importConfiguration)
         Button("导出配置…", action: exportConfiguration)
         Spacer()
@@ -99,6 +102,7 @@ struct ProxySettingsView: View {
         store.pendingInclusion = nil
       }
     }
+    .onChange(of: draft.environmentName) { _, _ in selectedMapping = nil; selectedLocation = nil }
     .onChange(of: recordingPage) { _, _ in selectedLocation = nil }
     .sheet(item: $mappingEditor) { rule in
       MappingRuleEditor(rule: rule, settings: draft) { updated, moveFirst in
@@ -275,7 +279,7 @@ struct ProxySettingsView: View {
     do { try draft.validate() }
     catch { self.error = error.localizedDescription; return }
     let panel = NSSavePanel()
-    panel.title = "导出当前代理规则草稿"
+    panel.title = "导出全部环境及代理规则草稿"
     panel.nameFieldStringValue = "star-raft-proxy-settings.json"
     panel.allowedContentTypes = [.json]
     let snapshot = draft
