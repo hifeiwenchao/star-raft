@@ -125,3 +125,30 @@ conda run --name star-raft python scripts/integration_debug_app.py
 ```
 
 集成脚本启动临时本机 HTTP/HTTPS 服务与代理，使用专用临时 CA 验证 HTTPS，不改系统信任或代理设置；结束后清理进程与证书。Swift 运行时验证覆盖子进程退出、停止后重启、stdout 分块和 stderr 排空。
+
+### 按站点解密响应
+
+右键请求、目录或域名，选择「配置响应解密」。填写原始请求地址或目录规则（如 `https://api.example.com/v1/*`），选择 Python 或 JavaScript，在规则里定义 `decrypt(body, context)`。用当前捕获的完整响应试运行后保存。同一地址命中多条规则时，使用列表中第一条启用的规则。「更多操作 → 响应解密规则」可调整顺序和启用状态。
+
+Python 的 `body` 是字节串，可直接使用 `from Crypto.Cipher import AES, DES`。JavaScript 的 `body` 是 Uint8Array，内置 CryptoJS 4.2.0；也可以用 `context.bodyText` 读取 UTF-8 文本。两种语言的 `context` 都提供 `url`、`method`、`requestHeaders` 和 `responseHeaders`。Header 以含 `name` 和 `value` 的数组传入，保留重复字段。
+
+例如密文位于响应 JSON 的 `data` 字段时，将已有的 `decrypt_site_data` 函数与以下入口放在同一条 Python 规则里：
+
+```python
+import json
+
+def decrypt(body, context):
+    envelope = json.loads(body)
+    return decrypt_site_data(envelope["data"])
+```
+
+函数返回文本或 JSON 即可，Python 也可返回 UTF-8 字节串。选中匹配请求，在「内容」的响应区可切换「明文 / 原文」。明文只用于预览。脚本仅保存在本机，写入脚本的密钥也会随规则保存在本机文件中。脚本在独立进程内运行，支持完整的 HTTP 响应，明文上限 1 MiB。
+
+同一接口也可以选择 JavaScript，粘贴已有的 `decryptSiteData` 方法，再用下面的入口取出密文。返回对象或数组时，星舟会提供 JSON 树预览。
+
+```javascript
+function decrypt(body, context) {
+  const { data } = JSON.parse(context.bodyText);
+  return decryptSiteData(data);
+}
+```

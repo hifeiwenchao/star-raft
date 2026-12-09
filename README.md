@@ -7,6 +7,7 @@ macOS 原生网络抓包工具，基于 SwiftUI 和 mitmproxy，支持手机与�
 - 域名 / URL 树形浏览，收藏与备注、跨请求正文搜索、请求对比及慢请求统计。
 - WebSocket 连接诊断、双向消息查看、客户端消息编辑重发与 MQTT over WebSocket 解析。
 - 按环境切换映射、录制、Rewrite、断点与弱网规则，也可直接从响应创建 Mock。
+- 按域名或接口配置 Python / JavaScript 解密脚本，在响应详情中切换原文与明文。
 - 复制 cURL、保存正文、导出 HAR，以及保存 / 打开 `.starraft` 会话。
 
 ## 快速开始
@@ -26,6 +27,7 @@ macOS 原生网络抓包工具，基于 SwiftUI 和 mitmproxy，支持手机与�
 
 ```sh
 conda env create --name star-raft -f environment.yml
+swift build --product StarRaftJS
 swift run StarRaft
 ```
 

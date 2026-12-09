@@ -9,7 +9,7 @@ extension AppStore {
     pendingMapping = URLMappingRule(fromURL: originalDirectorySource(source), toURL: String(source.dropLast()))
     showProxySettings = true
   }
-  private func originalDirectorySource(_ source: String) -> String {
+  func originalDirectorySource(_ source: String) -> String {
     let displayedPrefix = String(source.dropLast())
     let directory = URLComponents(string: displayedPrefix)
     let matches = flows.filter { $0.effectiveURL.hasPrefix(displayedPrefix) }

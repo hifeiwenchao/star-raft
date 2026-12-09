@@ -16,6 +16,7 @@ struct URLTreeTable: NSViewRepresentable {
   var onMapDirectory: ((String) -> Void)? = nil
   var onRecording: ((String, Bool) -> Void)? = nil
   var onMapLocal: ((String) -> Void)? = nil
+  var onDecrypt: ((String) -> Void)?
   var onMock: ((String) -> Void)? = nil
   var onThrottle: (() -> Void)? = nil
 
@@ -24,7 +25,8 @@ struct URLTreeTable: NSViewRepresentable {
     latestFlowID: String? = nil,
     onMap: ((String) -> Void)? = nil, onExclude: ((String) -> Void)? = nil,
     onMapDirectory: ((String) -> Void)? = nil, onRecording: ((String, Bool) -> Void)? = nil,
-    onMapLocal: ((String) -> Void)? = nil, onThrottle: (() -> Void)? = nil, onMock: ((String) -> Void)? = nil) {
+    onMapLocal: ((String) -> Void)? = nil, onThrottle: (() -> Void)? = nil, onMock: ((String) -> Void)? = nil, onDecrypt: ((String) -> Void)? = nil) {
+    self.onDecrypt = onDecrypt
     self.onMock = onMock
     self.tree = tree
     self.sessionTree = sessionTree
@@ -362,6 +364,7 @@ struct URLTreeTable: NSViewRepresentable {
       let remoteAction = item.flowID == nil ? #selector(mapDirectory(_:)) : #selector(mapRequest(_:))
       let canMapRemote = item.flowID == nil ? parent.onMapDirectory != nil : parent.onMap != nil
       for (title, action, enabled) in [
+        ("配置响应解密…", #selector(configureDecryption(_:)), parent.onDecrypt != nil),
         ("Map Local · 本地映射…", #selector(mapLocal(_:)), parent.onMapLocal != nil),
         ("Map Remote · 远程映射…", remoteAction, canMapRemote),
       ] {
@@ -401,6 +404,9 @@ struct URLTreeTable: NSViewRepresentable {
         entry.isEnabled = parent.onRecording != nil
         menu.addItem(entry)
       }
+    }
+    @objc private func configureDecryption(_ sender: NSMenuItem) {
+      if let source = sender.representedObject as? String { parent.onDecrypt?(source) }
     }
     @objc private func createMock(_ sender: NSMenuItem) {
       if let id = sender.representedObject as? String { parent.onMock?(id) }

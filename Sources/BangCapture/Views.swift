@@ -3,6 +3,12 @@ import SwiftUI
 
 struct ContentView: View {
   @EnvironmentObject var store: AppStore
+  private struct RuleSelection: Identifiable {
+    let id = UUID()
+    let url: String?
+    let sample: CaptureFlow?
+  }
+  @State private var ruleSelection: RuleSelection?
   @State private var analysis: AnalysisSnapshot?
   private struct AnalysisSnapshot: Identifiable { let id = UUID(); let flows: [CaptureFlow]; let selectedID: String? }
   @State private var detailTab = 0
@@ -30,7 +36,7 @@ struct ContentView: View {
             requestStates: store.requestStates, annotations: store.annotations,
             latestFlowID: store.filteredFlows.last?.id, onMap: store.prepareMapping, onExclude: store.prepareExclusion,
             onMapDirectory: store.prepareDirectoryMapping, onRecording: { store.prepareRecording($0, include: $1) },
-            onMapLocal: store.prepareLocalMapping, onThrottle: store.prepareThrottle, onMock: store.createMock)
+            onMapLocal: store.prepareLocalMapping, onThrottle: store.prepareThrottle, onMock: store.createMock, onDecrypt: openDecryption)
         }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
         Divider()
@@ -142,6 +148,7 @@ struct ContentView: View {
         Menu {
           Button("请求分析…") { analysis = AnalysisSnapshot(flows: store.flows, selectedID: store.selectedID) }
             .disabled(store.flows.isEmpty)
+          Button("响应解密规则…") { ruleSelection = RuleSelection(url: nil, sample: store.selectedFlow) }
           Button("代理规则…") { store.showProxySettings = true }
           Divider()
           Button("导出脱敏 HAR…") { store.exportHAR(redactSensitive: true) }
@@ -165,6 +172,8 @@ struct ContentView: View {
       ProxySettingsView()
     }.sheet(isPresented: Binding(get: { store.requestToEdit != nil }, set: { if !$0 { store.requestToEdit = nil } })) {
       if let draft = store.requestToEdit { RequestEditorView(draft: draft) { store.replayRequest($0) } }
+    }.sheet(item: $ruleSelection) { selection in
+      DecryptionRulesView(store: store.decryptionRules, initialURL: selection.url, sample: selection.sample)
     }.sheet(item: $analysis) { snapshot in
       CaptureAnalysisView(flows: snapshot.flows, selectedID: snapshot.selectedID) { id in
         analysis = nil
@@ -181,6 +190,19 @@ struct ContentView: View {
       BreakpointView()
     }.frame(minWidth: 900, minHeight: 600)
   }
+  private func openDecryption(_ source: String) {
+    if let flow = store.flows.first(where: { $0.id == source }) {
+      var url = URLComponents(string: flow.url)
+      url?.percentEncodedQuery = nil
+      url?.fragment = nil
+      ruleSelection = RuleSelection(url: url?.string, sample: flow)
+    } else {
+      let prefix = String(source.dropLast())
+      let sample = store.flows.last { $0.effectiveURL.hasPrefix(prefix) && $0.responseBody != nil }
+      ruleSelection = RuleSelection(url: store.originalDirectorySource(source), sample: sample)
+    }
+  }
+
   private var hasRequestFilters: Bool {
     store.annotationFilter != .all || !store.search.isEmpty || !store.hostFilter.isEmpty || !store.protocolFilter.isEmpty
       || !store.methodFilter.isEmpty || !store.statusFilter.isEmpty

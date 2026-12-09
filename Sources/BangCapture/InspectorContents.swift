@@ -3,6 +3,7 @@ import Foundation
 import SwiftUI
 
 struct InspectorContents: View {
+  @EnvironmentObject private var store: AppStore
   let flow: CaptureFlow
   @AppStorage("inspectorRequestRatio") private var requestRatio = 0.5
   @State private var layout = 0
@@ -50,7 +51,9 @@ struct InspectorContents: View {
             .accessibilityAdjustableAction { direction in
               requestRatio = min(0.8, max(0.2, ratio + (direction == .increment ? 0.05 : -0.05)))
             }.accessibilityHidden(layout != 0)
-          MessageInspector(flow: flow, isRequest: false)
+          ResponsePreviewSwitcher(flow: flow, rules: store.decryptionRules, visible: layout != 1) {
+            MessageInspector(flow: flow, isRequest: false)
+          }
             .frame(height: responseHeight).clipped().opacity(layout == 1 ? 0 : 1)
             .allowsHitTesting(layout != 1).accessibilityHidden(layout == 1)
         }

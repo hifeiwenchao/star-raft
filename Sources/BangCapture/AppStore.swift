@@ -8,6 +8,7 @@ import UniformTypeIdentifiers
 @MainActor
 final class AppStore: ObservableObject {
   static let shared = AppStore()
+  lazy var decryptionRules = DecryptionRules(directory: certificateDirectory)
   private let preferences: UserDefaults
   let certificateDirectory: URL
 

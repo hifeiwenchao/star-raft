@@ -14,17 +14,25 @@ trap 'if [ -n "${STAGE:-}" ]; then /bin/rm -r "$STAGE"; fi' EXIT
 mkdir -p "$STAGED_APP/Contents/MacOS" "$STAGED_APP/Contents/Resources/engine"
 cp "$(swift build -c release --arch arm64 --show-bin-path)/StarRaft" "$STAGED_APP/Contents/MacOS/StarRaft"
 cp engine/capture_addon.py "$STAGED_APP/Contents/Resources/engine/capture_addon.py"
+swift build -c release --arch arm64 --product StarRaftJS
+cp "$(swift build -c release --arch arm64 --show-bin-path)/StarRaftJS" "$STAGED_APP/Contents/MacOS/star-raft-js"
+cp Sources/StarRaftJS/Resources/crypto-js.js "$STAGED_APP/Contents/Resources/engine/"
+if [[ -n "${STAR_RAFT_SIGN_IDENTITY:-}" ]]; then
+  codesign --force --options runtime --timestamp --sign "$STAR_RAFT_SIGN_IDENTITY" "$STAGED_APP/Contents/MacOS/star-raft-js"
+fi
 cp packaging/Info.plist "$STAGED_APP/Contents/Info.plist"
 if [ -f packaging/AppIcon.icns ]; then cp packaging/AppIcon.icns "$STAGED_APP/Contents/Resources/AppIcon.icns"; fi
 ./scripts/bundle-engine.sh "$STAGED_APP/Contents/Helpers/mitmproxy.app"
+./scripts/bundle-decrypt-worker.sh "$STAGED_APP/Contents/Helpers/ResponseDecryptPython.app" "$STAGED_APP/Contents/Resources/Licenses"
 mkdir -p "$STAGED_APP/Contents/Resources/Licenses"
-cp packaging/licenses/mitmproxy.txt "$STAGED_APP/Contents/Resources/Licenses/"
+cp packaging/licenses/crypto-js.txt packaging/licenses/mitmproxy.txt "$STAGED_APP/Contents/Resources/Licenses/"
 if [[ -n "${STAR_RAFT_SIGN_IDENTITY:-}" ]]; then
   codesign --force --options runtime --timestamp --sign "$STAR_RAFT_SIGN_IDENTITY" "$STAGED_APP"
 else
   codesign --force --sign - "$STAGED_APP"
 fi
 codesign --verify --deep --strict "$STAGED_APP"
+./scripts/test-js-decrypt.sh "$STAGED_APP/Contents/MacOS/star-raft-js"
 ./scripts/test-bundled-engine.sh "$STAGED_APP"
 # The installer owns staging cleanup from here. Atomic directory exchange keeps
 # the published path present and leaves running executables/resources intact.
