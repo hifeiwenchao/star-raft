@@ -2,7 +2,7 @@
 set -euo pipefail
 PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$PROJECT_ROOT"
-swift build -c release --product StarRaft
+swift build -c release --arch arm64 --product StarRaft
 DIST="$PROJECT_ROOT/dist"
 mkdir -p "$DIST"
 STAGE="$(mktemp -d "$DIST/.star-raft-build.XXXXXX")"
@@ -12,12 +12,20 @@ PREVIOUS="$DIST/.star-raft-previous.app"
 # This trap only owns the fresh staging directory, never the published app.
 trap 'if [ -n "${STAGE:-}" ]; then /bin/rm -r "$STAGE"; fi' EXIT
 mkdir -p "$STAGED_APP/Contents/MacOS" "$STAGED_APP/Contents/Resources/engine"
-cp .build/release/StarRaft "$STAGED_APP/Contents/MacOS/StarRaft"
+cp "$(swift build -c release --arch arm64 --show-bin-path)/StarRaft" "$STAGED_APP/Contents/MacOS/StarRaft"
 cp engine/capture_addon.py "$STAGED_APP/Contents/Resources/engine/capture_addon.py"
 cp packaging/Info.plist "$STAGED_APP/Contents/Info.plist"
 if [ -f packaging/AppIcon.icns ]; then cp packaging/AppIcon.icns "$STAGED_APP/Contents/Resources/AppIcon.icns"; fi
-codesign --force --deep --sign - "$STAGED_APP"
+./scripts/bundle-engine.sh "$STAGED_APP/Contents/Helpers/mitmproxy.app"
+mkdir -p "$STAGED_APP/Contents/Resources/Licenses"
+cp packaging/licenses/mitmproxy.txt "$STAGED_APP/Contents/Resources/Licenses/"
+if [[ -n "${STAR_RAFT_SIGN_IDENTITY:-}" ]]; then
+  codesign --force --options runtime --timestamp --sign "$STAR_RAFT_SIGN_IDENTITY" "$STAGED_APP"
+else
+  codesign --force --sign - "$STAGED_APP"
+fi
 codesign --verify --deep --strict "$STAGED_APP"
+./scripts/test-bundled-engine.sh "$STAGED_APP"
 # The installer owns staging cleanup from here. Atomic directory exchange keeps
 # the published path present and leaves running executables/resources intact.
 INSTALL_STAGE="$STAGE"

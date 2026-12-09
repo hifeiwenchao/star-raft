@@ -1,0 +1,49 @@
+#!/bin/bash
+set -euo pipefail
+
+[[ $# -eq 1 && ${1##*/} == mitmproxy.app ]] || {
+  echo "Usage: $0 <staging directory>/Contents/Helpers/mitmproxy.app" >&2
+  exit 2
+}
+destination=$1
+if [[ -e "$destination" || -L "$destination" ]]; then
+  echo "引擎暂存目标已存在：$destination" >&2
+  exit 1
+fi
+
+project_root="$(cd "$(dirname "$0")/.." && pwd)"
+version=12.3.1
+archive="mitmproxy-$version-macos-arm64.tar.gz"
+# Verified against Homebrew/homebrew-cask at 00a6bd78687c941fa426e329224d802fd35f805e,
+# Casks/m/mitmproxy.rb. Pin the exact official distribution used by the release.
+digest=9b7f7a8e3fd1b1544089c937c579ef1f0f503f0ea598c25bda9eab077c735b93
+cache="$project_root/.build/engine-cache"
+mkdir -p "$cache" "$(dirname "$destination")"
+scratch="$(mktemp -d "$(dirname "$destination")/.engine.XXXXXX")"
+download=''
+cleanup() {
+  /bin/rm -r "$scratch"
+  if [[ -n "$download" && -f "$download" ]]; then /bin/rm "$download"; fi
+}
+trap cleanup EXIT
+
+verified() {
+  [[ -f "$1" ]] && [[ "$(/usr/bin/shasum -a 256 < "$1" | /usr/bin/cut -d" " -f1)" == "$digest" ]]
+}
+
+if ! verified "$cache/$archive"; then
+  download="$(mktemp "$cache/.download.XXXXXX")"
+  /usr/bin/curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+    --retry 2 --connect-timeout 20 --max-time 600 \
+    --output "$download" "https://downloads.mitmproxy.org/$version/$archive"
+  verified "$download" || { echo "mitmproxy 压缩包 SHA-256 不匹配" >&2; exit 1; }
+  mv "$download" "$cache/$archive"
+  download=''
+fi
+
+/usr/bin/tar -xzf "$cache/$archive" -C "$scratch" mitmproxy.app
+engine="$scratch/mitmproxy.app/Contents/MacOS/mitmdump"
+[[ -x "$engine" ]] || { echo "引擎归档缺少 mitmdump" >&2; exit 1; }
+/usr/bin/lipo "$engine" -verify_arch arm64
+/usr/bin/codesign --verify --deep --strict "$scratch/mitmproxy.app"
+mv "$scratch/mitmproxy.app" "$destination"

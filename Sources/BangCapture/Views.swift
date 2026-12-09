@@ -473,10 +473,13 @@ struct ConnectionView: View {
           HStack {
             VStack(alignment: .leading) {
               Text("抓包引擎")
-              Text(store.enginePath.isEmpty ? "自动查找本机 mitmdump" : store.enginePath).font(.caption)
+              Text(engineDescription).font(.caption)
                 .foregroundStyle(.secondary)
             }
             Spacer()
+            if !store.enginePath.isEmpty {
+              Button("恢复默认") { store.resetEngine() }.disabled(configurationLocked)
+            }
             Button("选择引擎…") { store.chooseEngine() }.disabled(configurationLocked)
           }
           }
@@ -488,6 +491,14 @@ struct ConnectionView: View {
       store.refreshAddresses()
       repairAddressSelection()
     }.onChange(of: store.localAddresses) { _, _ in repairAddressSelection() }
+  }
+
+  private var engineDescription: String {
+    let selected = CaptureEngine.discoverExecutable(preferred: store.enginePath)
+    if !store.enginePath.isEmpty, selected == store.enginePath { return store.enginePath }
+    let name = Bundle.main.bundleURL.pathExtension == "app" ? "星舟内置引擎" : "开发环境中的 mitmdump"
+    guard selected != nil else { return "未找到" + name }
+    return store.enginePath.isEmpty ? name : "自定义路径已失效，将使用" + name
   }
 
   private func repairAddressSelection() {

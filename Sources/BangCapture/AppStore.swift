@@ -952,6 +952,12 @@ final class AppStore: ObservableObject {
     }
   }
 
+  func resetEngine() {
+    guard state != .running, state != .starting, state != .stopping else { return }
+    enginePath = ""
+    preferences.removeObject(forKey: "enginePath")
+  }
+
   private static func interfaceAddresses() -> [LocalAddress] {
     var head: UnsafeMutablePointer<ifaddrs>?
     guard getifaddrs(&head) == 0, let first = head else { return [] }

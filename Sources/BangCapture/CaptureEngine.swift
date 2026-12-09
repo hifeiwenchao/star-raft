@@ -36,8 +36,10 @@ public enum EngineState: Equatable, Sendable {
       state = .failed("端口必须在 1–65535 之间")
       return
     }
-    guard let path = executable ?? Self.discoverExecutable() else {
-      state = .failed("未找到 mitmdump，请安装 Conda star-raft 环境或选择引擎")
+    guard let path = Self.discoverExecutable(preferred: executable) else {
+      state = .failed(Bundle.main.bundleURL.pathExtension == "app"
+        ? "内置抓包引擎缺失或不可执行，请重新安装星舟。"
+        : "未找到开发环境中的 mitmdump，请按 README 配置环境或选择自定义引擎。")
       return
     }
     do {
@@ -248,8 +250,17 @@ public enum EngineState: Equatable, Sendable {
     errorPipe = nil
   }
 
-  public static func discoverExecutable() -> String? {
+  public static func discoverExecutable(preferred: String? = nil, bundleURL: URL = Bundle.main.bundleURL) -> String? {
     let fm = FileManager.default
+    func executableFile(_ path: String) -> Bool {
+      var directory: ObjCBool = false
+      return fm.fileExists(atPath: path, isDirectory: &directory) && !directory.boolValue && fm.isExecutableFile(atPath: path)
+    }
+    if let preferred, executableFile(preferred) { return preferred }
+    if bundleURL.pathExtension == "app" {
+      let bundled = bundleURL.appendingPathComponent("Contents/Helpers/mitmproxy.app/Contents/MacOS/mitmdump").path
+      return executableFile(bundled) ? bundled : nil
+    }
     let env = ProcessInfo.processInfo.environment
     let home = fm.homeDirectoryForCurrentUser.path
     var paths = [env["STAR_RAFT_MITMDUMP"]].compactMap { $0 }
@@ -258,7 +269,7 @@ public enum EngineState: Equatable, Sendable {
       "/opt/anaconda3", "/opt/homebrew/Caskroom/miniconda/base",
     ].map { "\($0)/envs/star-raft/bin/mitmdump" }
     paths += (env["PATH"] ?? "").split(separator: ":").map { "\($0)/mitmdump" }
-    return paths.first { fm.isExecutableFile(atPath: $0) }
+    return paths.first(where: executableFile)
   }
 
   private func addonPath() -> String {

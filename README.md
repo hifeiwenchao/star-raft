@@ -11,9 +11,9 @@ macOS 原生网络抓包工具，基于 SwiftUI 和 mitmproxy，支持手机与�
 
 ## 快速开始
 
-当前支持 **Apple Silicon Mac、macOS 14+**。应用依赖本机 `mitmdump`，首次使用需按下方步骤配置环境并构建。
+当前支持 **Apple Silicon Mac、macOS 14+**。安装包内置抓包引擎及运行环境。打开 `星舟.dmg`，将「星舟」拖入「应用程序」即可。
 
-启动 `dist/星舟.app` 后自动开始抓包，在 **连接与证书** 中选择设备：
+从「应用程序」打开星舟后自动开始抓包，在 **连接与证书** 中选择设备：
 
 - **手机 / 平板**：与 Mac 接入可互通的局域网，将 Wi-Fi HTTP 代理设为面板中的 Mac 地址与端口（默认 `8080`），再访问 `http://mitm.it` 安装并信任 CA 证书。停止或退出星舟后，关闭手机手动代理。
 - **这台 Mac**：按面板指引安装并信任本机 CA 证书，再开启本机请求抓包；关闭或正常退出时恢复原系统代理。
@@ -40,7 +40,7 @@ conda run --name star-raft python -m unittest discover -s engine -p 'test_*.py' 
 open dist/星舟.app
 ```
 
-当前 `.app` 仅做本机临时签名，未做 Developer ID 签名或 Apple 公证，也未内置 mitmdump。
+运行 `./scripts/build-dmg.sh` 生成可分享的 `dist/星舟.dmg`。构建时会下载并校验固定版本的官方引擎。默认使用本机临时签名；公开分发时，用 `STAR_RAFT_SIGN_IDENTITY` 指定 Developer ID Application 身份，并用 `STAR_RAFT_NOTARY_PROFILE` 指定公证钥匙串配置。
 
 ## 使用边界与文档
 

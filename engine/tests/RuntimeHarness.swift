@@ -21,6 +21,15 @@ enum HarnessError: Error { case transitionTimeout }
    throw HarnessError.transitionTimeout
   }
   let fake = try script("echo $$ > '\(dir.path)/pid'; echo \"$STAR_RAFT_PROXY_SETTINGS\" > '\(dir.path)/settings-env'; printf '{\"type\":'; /bin/sleep 0.1; printf '\"ready\"}\\n'; exec /bin/sleep 20\n", "ready")
+  let bundle = dir.appendingPathComponent("星舟 Copy.app")
+  let bundled = bundle.appendingPathComponent("Contents/Helpers/mitmproxy.app/Contents/MacOS/mitmdump")
+  try FileManager.default.createDirectory(at: bundled.deletingLastPathComponent(), withIntermediateDirectories: true)
+  precondition(CaptureEngine.discoverExecutable(bundleURL: bundle) == nil)
+  try FileManager.default.copyItem(atPath: fake, toPath: bundled.path)
+  precondition(CaptureEngine.discoverExecutable(bundleURL: bundle) == bundled.path)
+  precondition(CaptureEngine.discoverExecutable(preferred: fake, bundleURL: bundle) == fake)
+  precondition(CaptureEngine.discoverExecutable(preferred: dir.appendingPathComponent("stale").path, bundleURL: bundle) == bundled.path)
+  precondition(CaptureEngine.discoverExecutable(preferred: dir.path, bundleURL: bundle) == bundled.path)
   let engine = CaptureEngine()
   defer { engine.shutdown() }
   let settingsFile = dir.appendingPathComponent("proxy settings.json")
