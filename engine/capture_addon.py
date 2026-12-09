@@ -5,6 +5,7 @@ import codecs
 import copy
 import re
 import hashlib
+import stat
 import json
 import os
 import mimetypes
@@ -465,8 +466,8 @@ class Mapping:
         self.source = Location(row["fromURL"], require_scheme=True)
         if not self.source.path and not self.source.wild_path:
             self.source.path = "/"
-        self.target = urlsplit(row["toURL"])
         Location(row["toURL"], require_scheme=True)
+        self.target = urlsplit(row["toURL"])
         if "*" in row["toURL"]:
             raise ValueError("Mapping target must be a concrete URL")
         self.preserve_host = row.get("preserveHost", False)
@@ -617,14 +618,33 @@ class SettingsLoader:
             self.status_callback({"type": "proxySettingsStatus", "settingsLoaded": loaded,
                                   "settingsDigest": digest, "message": message})
 
+    @staticmethod
+    def _signature(info):
+        return (info.st_mtime_ns, info.st_ctime_ns, info.st_ino, info.st_size)
+
+    @classmethod
+    def _read_snapshot(cls, path):
+        # The UI replaces this file atomically. Use the opened inode for both
+        # the bytes and the cache key, even if the path changed since stat().
+        descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb") as source:
+            info = os.fstat(source.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError("Proxy settings must be a regular file")
+            raw = source.read(MAX_BODY + 1)
+        if len(raw) > MAX_BODY:
+            raise ValueError("Proxy settings exceed 1 MiB")
+        return cls._signature(info), raw
+
     def get(self):
         if not self.path:
             return self.current
         now = time.monotonic()
         signature, digest = None, None
         try:
-            stat = Path(self.path).stat()
-            signature = (stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino, stat.st_size)
+            path = Path(self.path)
+            info = path.stat()
+            signature = self._signature(info)
             if signature == self.signature:
                 # A transient stat failure may have reported rejection while the
                 # cached file remained unchanged. Confirm recovery immediately,
@@ -635,18 +655,16 @@ class SettingsLoader:
                 return self.current
             if signature == self.failed_signature and now < self.retry_after:
                 return self.current
-            if stat.st_size > MAX_BODY:
+            if info.st_size > MAX_BODY:
                 raise ValueError("Proxy settings exceed 1 MiB")
-            raw = Path(self.path).read_bytes()
-            if len(raw) > MAX_BODY:
-                raise ValueError("Proxy settings exceed 1 MiB")
+            signature, raw = self._read_snapshot(path)
             digest = hashlib.sha256(raw).hexdigest()
             candidate = ProxySettings(json.loads(raw.decode("utf-8")))
             self.current, self.signature = candidate, signature
             self.current_digest = digest
             self.failed_signature, self.retry_after = None, 0
             self._status(True, digest, "Proxy settings loaded")
-        except (OSError, ValueError, KeyError, TypeError) as error:
+        except (OSError, ValueError, KeyError, TypeError, RecursionError) as error:
             if signature == self.failed_signature and now < self.retry_after:
                 return self.current
             self.failed_signature, self.retry_after = signature, now + 5

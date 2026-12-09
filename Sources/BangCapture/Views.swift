@@ -25,13 +25,10 @@ struct ContentView: View {
               store.search = ""; store.methodFilter = ""; store.statusFilter = ""; store.hostFilter = ""; store.protocolFilter = ""; store.annotationFilter = .all
             } })
         } else {
-          URLTreeTable(nodes: store.urlTree, selectedID: $store.selectedID,
+          URLTreeTable(tree: store.visibleTree, sessionTree: store.sessionTree, selectedID: $store.selectedID,
             followLatest: $store.followLatest,
-            requestStates: Dictionary(uniqueKeysWithValues: store.flows.map { ($0.id, RequestVisualState(flow: $0)) }),
-            annotations: Dictionary(uniqueKeysWithValues: store.filteredFlows.compactMap { flow in
-              flow.annotation.map { (flow.id, $0) }
-            }),
-            liveNodeIDs: store.allURLNodeIDs, latestFlowID: store.filteredFlows.last?.id, onMap: store.prepareMapping, onExclude: store.prepareExclusion,
+            requestStates: store.requestStates, annotations: store.annotations,
+            latestFlowID: store.filteredFlows.last?.id, onMap: store.prepareMapping, onExclude: store.prepareExclusion,
             onMapDirectory: store.prepareDirectoryMapping, onRecording: { store.prepareRecording($0, include: $1) },
             onMapLocal: store.prepareLocalMapping, onThrottle: store.prepareThrottle, onMock: store.createMock)
         }

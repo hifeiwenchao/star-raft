@@ -13,9 +13,12 @@ import Foundation
   @MainActor static func main() async throws {
     _ = NSApplication.shared
     let args = CommandLine.arguments
-    let store = AppStore()
+    let directory = URL(fileURLWithPath: args[5], isDirectory: true)
+    let preferences = UserDefaults(suiteName: args[6])!
+    preferences.set(Int(args[1])!, forKey: "proxyPort")
+    let store = AppStore(preferences: preferences, certificateDirectory: directory)
+    precondition(store.port == Int(args[1]))
     defer { store.shutdown() }
-    store.port = Int(args[1])!
     store.enginePath = args[2]
     let url = args[3] + "/echo"
     try await wait("startup recovery") { !store.localCaptureBusy }
@@ -38,6 +41,12 @@ import Foundation
     store.resolveBreakpoint(response, command: .init(action: "continue", response: .init(statusCode: 202, headers: [.init(name: "Content-Type", value: "text/plain")], bodyBase64: Data("response-edit".utf8).base64EncodedString())))
     try await wait("replay completed") { !store.isReplayingRequest && store.pendingBreakpoints.isEmpty }
     try await wait("updated captured response") { store.flows.contains { $0.statusCode == 202 && $0.responseBody?.text == "response-edit" } }
+    let navigation = store.sessionTree
+    precondition(store.visibleTree === navigation)
+    store.search = "absent-" + UUID().uuidString
+    precondition(store.visibleTree.roots.isEmpty && store.sessionTree === navigation)
+    store.search = ""
+    precondition(store.visibleTree === navigation && navigation.flowIDs.contains(request.flow.id))
     precondition(store.submittingBreakpoints.isEmpty)
     store.replayRequest(.init(method: "POST", url: url + "?aborted=1", bodyBase64: Data("must-not-reach-server".utf8).base64EncodedString()))
     try await wait("abort breakpoint") { store.pendingBreakpoints.contains { $0.stage == "request" } }
@@ -47,7 +56,7 @@ import Foundation
     try await wait("captured abort error") { store.flows.contains { $0.url.contains("aborted=1") && $0.error != nil } }
     store.stop()
     try await wait("engine stop") { store.state == .stopped }
-    let directory = URL(fileURLWithPath: ProcessInfo.processInfo.environment["STAR_RAFT_DEBUG_TEST_DIRECTORY"]!)
+    precondition(preferences.string(forKey: "enginePath") == args[2])
     let files = try FileManager.default.contentsOfDirectory(atPath: directory.path)
     precondition(!files.contains { $0.hasPrefix("commands-") })
     print("PASS actual AppStore→ReplayClient→CaptureEngine breakpoints→atomic commands→edited request/response and acknowledgment cleanup")

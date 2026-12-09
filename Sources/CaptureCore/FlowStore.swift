@@ -1,0 +1,189 @@
+import Foundation
+
+public final class FlowStore {
+  public private(set) var flows: [CaptureFlow] = []
+  public private(set) var retainedBodyBytes = 0
+  public private(set) var retainedSocketBytes = 0
+  /// Live connections evicted because the bounded store contained only open sockets.
+  public private(set) var evictedOpenSocketCount = 0
+  /// New requests omitted to preserve existing open connections at the row limit.
+  public private(set) var unretainedRequestCount = 0
+  private let maxCount: Int
+  private let maxRetainedBodyBytes: Int
+  private let maxSocketMessages: Int
+  private let maxSocketBytesPerFlow: Int
+  private let maxRetainedSocketBytes: Int
+  private var socketBytesByFlow: [String: Int] = [:]
+  // Positions include the number of rows removed from the front so an ordinary
+  // FIFO eviction does not reindex every retained request.
+  private var positions: [String: Int] = [:]
+  private var firstPosition = 0
+
+  private func index(of id: String) -> Int? {
+    positions[id].map { $0 - firstPosition }
+  }
+
+  private func removeFlow(at index: Int) -> CaptureFlow {
+    let removed = flows.remove(at: index)
+    positions.removeValue(forKey: removed.id)
+    // Pinned open sockets can make eviction land in the middle. Reindex only
+    // the smaller side; positions on the other side remain valid.
+    if index < flows.count - index {
+      firstPosition += 1
+      for i in 0..<index { positions[flows[i].id] = firstPosition + i }
+    } else {
+      for i in index..<flows.count { positions[flows[i].id] = firstPosition + i }
+    }
+    return removed
+  }
+
+  public init(maxCount: Int = 2000, maxRetainedBodyBytes: Int = 64 * 1024 * 1024,
+    maxSocketMessages: Int = 500, maxSocketBytesPerFlow: Int = 4 * 1024 * 1024,
+    maxRetainedSocketBytes: Int = 8 * 1024 * 1024) {
+    self.maxCount = max(0, maxCount)
+    self.maxRetainedBodyBytes = max(0, maxRetainedBodyBytes)
+    self.maxSocketMessages = max(0, maxSocketMessages)
+    self.maxSocketBytesPerFlow = max(0, maxSocketBytesPerFlow)
+    self.maxRetainedSocketBytes = max(0, maxRetainedSocketBytes)
+  }
+
+  public func clear() {
+    flows.removeAll()
+    positions.removeAll()
+    firstPosition = 0
+    retainedBodyBytes = 0
+    retainedSocketBytes = 0
+    socketBytesByFlow.removeAll()
+    evictedOpenSocketCount = 0
+    unretainedRequestCount = 0
+  }
+
+  @discardableResult
+  public func annotate(_ id: String, with annotation: CaptureAnnotation) -> Bool {
+    guard let index = index(of: id),
+      annotation.note.utf8.count <= CaptureAnnotation.maximumNoteBytes else { return false }
+    let value: CaptureAnnotation? = annotation.isEmpty ? nil : annotation
+    guard flows[index].annotation != value else { return false }
+    flows[index].annotation = value
+    return true
+  }
+
+  /// Stops representing a persisted or interrupted connection as live. This does
+  /// not claim a protocol close frame was received, so closeCode remains nil.
+  public func finishOpenSockets(at timestamp: Double = Date().timeIntervalSince1970, reason: String) {
+    for index in flows.indices where flows[index].webSocket?.state == "open" {
+      flows[index].webSocket?.state = "closed"
+      flows[index].webSocket?.endedAt = timestamp
+      flows[index].webSocket?.closeReason = reason
+    }
+  }
+
+  public func apply(_ event: CaptureEvent) {
+    if event.type == "webSocketMessage" {
+      guard let id = event.flowID, let message = event.socketMessage,
+        let index = index(of: id),
+        !(flows[index].socketMessages ?? []).contains(where: { $0.id == message.id }) else { return }
+      if flows[index].socketMessages == nil { flows[index].socketMessages = [] }
+      flows[index].socketMessages?.append(message)
+      retainedSocketBytes += message.retainedBytes
+      socketBytesByFlow[id, default: 0] += message.retainedBytes
+      enforceSocketBudget(at: index)
+      return
+    }
+    guard let incoming = event.flow,
+      ["request", "update", "response", "error"].contains(event.type)
+    else { return }
+    if let index = index(of: incoming.id) {
+      retainedBodyBytes -= bodyBytes(flows[index])
+      var merged = incoming
+      merged.annotation = flows[index].annotation
+      merged.socketMessages = flows[index].socketMessages ?? incoming.socketMessages
+      merged.socketDroppedMessages = flows[index].socketDroppedMessages ?? incoming.socketDroppedMessages
+      merged.webSocket = incoming.webSocket ?? flows[index].webSocket
+      merged.socketDiagnostics = incoming.socketDiagnostics ?? flows[index].socketDiagnostics
+      let previousSocketBytes = socketBytesByFlow[incoming.id] ?? 0
+      let mergedSocketBytes = flows[index].socketMessages != nil
+        ? previousSocketBytes : socketBytes(merged)
+      flows[index] = merged
+      socketBytesByFlow[incoming.id] = mergedSocketBytes
+      retainedSocketBytes += mergedSocketBytes - previousSocketBytes
+      retainedBodyBytes += bodyBytes(incoming)
+      enforceSocketBudget(at: index)
+    } else if event.type == "request" {
+      // The engine emits one request event per unique flow ID. Only that event
+      // creates rows, so clear/eviction need no ever-growing ID tombstones.
+      positions[incoming.id] = firstPosition + flows.count
+      flows.append(incoming)
+      retainedBodyBytes += bodyBytes(incoming)
+      let incomingSocketBytes = socketBytes(incoming)
+      socketBytesByFlow[incoming.id] = incomingSocketBytes
+      retainedSocketBytes += incomingSocketBytes
+      while flows.count > maxCount {
+        // Preserve live message destinations while ordinary/closed rows can be
+        // discarded. A store containing only open sockets still stays bounded.
+        let index = flows.firstIndex { $0.webSocket?.state != "open" } ?? 0
+        let removed = removeFlow(at: index)
+        if removed.id == incoming.id, unretainedRequestCount < Int.max {
+          unretainedRequestCount += 1
+        }
+        retainedBodyBytes -= bodyBytes(removed)
+        retainedSocketBytes -= socketBytesByFlow.removeValue(forKey: removed.id) ?? 0
+        if removed.webSocket?.state == "open", evictedOpenSocketCount < Int.max {
+          evictedOpenSocketCount += 1
+        }
+      }
+      if !flows.isEmpty { enforceSocketBudget(at: flows.count - 1) }
+    }
+    enforceBodyBudget()
+  }
+
+  private func bodyBytes(_ flow: CaptureFlow) -> Int {
+    (flow.requestBody?.retainedBytes ?? 0) + (flow.responseBody?.retainedBytes ?? 0)
+  }
+
+  private func socketBytes(_ flow: CaptureFlow) -> Int {
+    (flow.socketMessages ?? []).reduce(0) { $0 + $1.retainedBytes }
+  }
+  private func dropOldestSocket(at index: Int) {
+    guard let first = flows[index].socketMessages?.first else { return }
+    retainedSocketBytes -= first.retainedBytes
+    socketBytesByFlow[flows[index].id, default: 0] -= first.retainedBytes
+    flows[index].socketMessages?.removeFirst()
+    let previous = flows[index].socketDroppedMessages ?? 0
+    flows[index].socketDroppedMessages = previous < Int.max ? previous + 1 : Int.max
+  }
+  private func enforceSocketBudget(at index: Int) {
+    var bytes = socketBytesByFlow[flows[index].id] ?? 0
+    while let first = flows[index].socketMessages?.first,
+      (flows[index].socketMessages?.count ?? 0) > maxSocketMessages || bytes > maxSocketBytesPerFlow {
+      bytes -= first.retainedBytes
+      dropOldestSocket(at: index)
+    }
+    while retainedSocketBytes > maxRetainedSocketBytes {
+      guard let oldest = flows.indices.lazy.filter({ self.flows[$0].socketMessages?.isEmpty == false }).min(by: {
+        (flows[$0].socketMessages?.first?.timestamp ?? 0) < (flows[$1].socketMessages?.first?.timestamp ?? 0)
+      }) else { break }
+      dropOldestSocket(at: oldest)
+    }
+  }
+
+  private func enforceBodyBudget() {
+    for index in flows.indices {
+      guard retainedBodyBytes > maxRetainedBodyBytes else { break }
+      if let body = flows[index].requestBody, body.retainedBytes > 0 {
+        retainedBodyBytes -= body.retainedBytes
+        flows[index].requestBody?.discardPayload()
+      }
+      guard retainedBodyBytes > maxRetainedBodyBytes else { break }
+      if let body = flows[index].responseBody, body.retainedBytes > 0 {
+        retainedBodyBytes -= body.retainedBytes
+        flows[index].responseBody?.discardPayload()
+      }
+    }
+  }
+
+  public func filter(_ query: String) -> [CaptureFlow] {
+    guard !query.isEmpty else { return flows }
+    return FlowActions.filter(flows, query: query, method: "", status: "", host: "")
+  }
+}

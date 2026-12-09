@@ -380,6 +380,50 @@ class ProxyRulesTests(unittest.TestCase):
                 self.assertTrue(loader.get().records("http://other.com/"))
                 self.assertFalse(loader.get().records("http://example.com/"))
 
+    def test_loader_keeps_last_good_rules_after_invalid_target_or_excessive_nesting(self):
+        import tempfile
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            path.write_text('{"includes":[{"id":"first","location":"one.test"}]}')
+            events = []
+            with patch.dict(self.module.os.environ, {"STAR_RAFT_PROXY_SETTINGS": str(path)}):
+                loader = self.module.SettingsLoader(events.append)
+            original = loader.get()
+            path.write_text('{"mappings":[{"id":"m","fromURL":"http://one.test/","toURL":17}]}')
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertIs(loader.get(), original)
+                self.assertFalse(events[-1]["settingsLoaded"])
+            path.write_text('{"unused":[]}')
+            with patch.object(json, "loads", side_effect=RecursionError("nesting limit")), contextlib.redirect_stderr(io.StringIO()):
+                self.assertIs(loader.get(), original)
+                self.assertFalse(events[-1]["settingsLoaded"])
+            path.write_text('{"includes":[{"id":"second","location":"two.test"}]}')
+            self.assertTrue(loader.get().records("https://two.test/"))
+            self.assertTrue(events[-1]["settingsLoaded"])
+
+    def test_reload_caches_the_file_actually_read_during_atomic_replacement(self):
+        import tempfile
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            path.write_text("{}")
+            replacement = path.with_suffix(".tmp")
+            replacement.write_text('{"includes":[{"id":"i","location":"one.test"}]}')
+            events = []
+            with patch.dict(self.module.os.environ, {"STAR_RAFT_PROXY_SETTINGS": str(path)}):
+                loader = self.module.SettingsLoader(events.append)
+            original_read = loader._read_snapshot
+
+            def replace_then_read(settings_path):
+                replacement.replace(settings_path)
+                return original_read(settings_path)
+
+            with patch.object(loader, "_read_snapshot", side_effect=replace_then_read):
+                self.assertFalse(loader.get().records("https://two.test/"))
+            self.assertFalse(loader.get().records("https://two.test/"))
+            self.assertEqual(len(events), 1)
+
     def test_transient_settings_failure_retries_unchanged_file_after_delay(self):
         import tempfile
         from unittest.mock import patch
@@ -388,9 +432,9 @@ class ProxyRulesTests(unittest.TestCase):
             path.write_text('{"includes":[{"id":"i","location":"example.com"}]}')
             with patch.dict(self.module.os.environ, {"STAR_RAFT_PROXY_SETTINGS": str(path)}):
                 loader = self.module.SettingsLoader()
-            original_read = path.read_bytes
+            original_read = loader._read_snapshot
             with patch.object(self.module.time, "monotonic", return_value=10) as clock, \
-                    patch.object(Path, "read_bytes", side_effect=[OSError("temporarily busy"), original_read()]) as read, \
+                    patch.object(loader, "_read_snapshot", side_effect=[OSError("temporarily busy"), original_read(path)]) as read, \
                     contextlib.redirect_stderr(io.StringIO()):
                 self.assertTrue(loader.get().records("http://other.com/"))
                 self.assertIsNone(loader.signature)
@@ -530,10 +574,10 @@ class ProxyRulesTests(unittest.TestCase):
             path.write_text(" " * (1024 * 1024 + 1))
             with patch.dict(self.module.os.environ, {"STAR_RAFT_PROXY_SETTINGS": str(path)}):
                 loader = self.module.SettingsLoader()
-            with patch.object(Path, "read_bytes", side_effect=AssertionError("must not read oversized file")), contextlib.redirect_stderr(io.StringIO()):
+            with patch.object(loader, "_read_snapshot", side_effect=AssertionError("must not read oversized file")), contextlib.redirect_stderr(io.StringIO()):
                 loader.get()
             path.write_text("{invalid")
-            with patch.object(Path, "read_bytes", wraps=path.read_bytes) as read, contextlib.redirect_stderr(io.StringIO()):
+            with patch.object(loader, "_read_snapshot", wraps=loader._read_snapshot) as read, contextlib.redirect_stderr(io.StringIO()):
                 loader.get()
                 loader.get()
                 self.assertEqual(read.call_count, 1)

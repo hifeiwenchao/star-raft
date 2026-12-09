@@ -3,12 +3,13 @@ import CaptureCore
 import SwiftUI
 
 struct URLTreeTable: NSViewRepresentable {
-  let nodes: [FlowURLNode]
+  let tree: RequestTreeSnapshot
+  let sessionTree: RequestTreeSnapshot
   @Binding var selectedID: String?
   @Binding var followLatest: Bool
   var requestStates: [String: RequestVisualState] = [:]
   var annotations: [String: CaptureAnnotation] = [:]
-  var liveNodeIDs: Set<String>? = nil
+
   var latestFlowID: String? = nil
   var onMap: ((String) -> Void)? = nil
   var onExclude: ((String) -> Void)? = nil
@@ -18,19 +19,19 @@ struct URLTreeTable: NSViewRepresentable {
   var onMock: ((String) -> Void)? = nil
   var onThrottle: (() -> Void)? = nil
 
-  init(nodes: [FlowURLNode], selectedID: Binding<String?>, followLatest: Binding<Bool> = .constant(false),
+  init(tree: RequestTreeSnapshot, sessionTree: RequestTreeSnapshot, selectedID: Binding<String?>, followLatest: Binding<Bool> = .constant(false),
     requestStates: [String: RequestVisualState] = [:], annotations: [String: CaptureAnnotation] = [:],
-    liveNodeIDs: Set<String>? = nil, latestFlowID: String? = nil,
+    latestFlowID: String? = nil,
     onMap: ((String) -> Void)? = nil, onExclude: ((String) -> Void)? = nil,
     onMapDirectory: ((String) -> Void)? = nil, onRecording: ((String, Bool) -> Void)? = nil,
     onMapLocal: ((String) -> Void)? = nil, onThrottle: (() -> Void)? = nil, onMock: ((String) -> Void)? = nil) {
     self.onMock = onMock
-    self.nodes = nodes
+    self.tree = tree
+    self.sessionTree = sessionTree
     _selectedID = selectedID
     _followLatest = followLatest
     self.requestStates = requestStates
     self.annotations = annotations
-    self.liveNodeIDs = liveNodeIDs
     self.latestFlowID = latestFlowID
     self.onMap = onMap
     self.onExclude = onExclude
@@ -78,14 +79,14 @@ struct URLTreeTable: NSViewRepresentable {
     context.coordinator.outline = outline
     scroll.documentView = outline
     context.coordinator.observeScrolling(scroll)
-    context.coordinator.update(nodes, selectedID: selectedID, outline: outline, scroll: scroll)
+    context.coordinator.update(selectedID: selectedID, outline: outline, scroll: scroll)
     return scroll
   }
 
   func updateNSView(_ scroll: NSScrollView, context: Context) {
     context.coordinator.parent = self
     guard let outline = scroll.documentView as? NSOutlineView else { return }
-    context.coordinator.update(nodes, selectedID: selectedID, outline: outline, scroll: scroll)
+    context.coordinator.update(selectedID: selectedID, outline: outline, scroll: scroll)
   }
 
   static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
@@ -107,11 +108,11 @@ struct URLTreeTable: NSViewRepresentable {
     private var roots: [Item] = []
     private var byID: [String: Item] = [:]
     private var leaves: [String: Item] = [:]
-    private var signature: [Signature] = []
+    private var displayedTree: RequestTreeSnapshot?
+    private var observedSession: RequestTreeSnapshot?
     private var expandedIDs = Set<String>()
     private var suppressSelection = false
     private var restoring = false
-    private var observedFlowIDs: Set<String>?
     private var highlightStarted: [String: TimeInterval] = [:]
     private var branchHighlightStarted: [String: TimeInterval] = [:]
     private var highlightTimer: Timer?
@@ -124,13 +125,6 @@ struct URLTreeTable: NSViewRepresentable {
 
     init(parent: URLTreeTable) { self.parent = parent }
 
-    private struct Signature: Equatable {
-      let id: String
-      let title: String
-      let url: String?
-      let flowID: String?
-      let children: Int?
-    }
 
     final class Item: NSObject {
       let id: String
@@ -152,29 +146,19 @@ struct URLTreeTable: NSViewRepresentable {
       }
     }
 
-    func update(_ nodes: [FlowURLNode], selectedID: String?, outline: NSOutlineView, scroll: NSScrollView) {
-      var nextSignature: [Signature] = []
-      func inspect(_ node: FlowURLNode) {
-        nextSignature.append(Signature(id: node.id, title: node.title, url: node.flow?.effectiveURL,
-          flowID: node.flow?.id, children: node.children?.count))
-        for child in node.children ?? [] { inspect(child) }
+    func update(selectedID: String?, outline: NSOutlineView, scroll: NSScrollView) {
+      let hierarchyChanged = displayedTree !== parent.tree
+      let sessionChanged = observedSession !== parent.sessionTree
+      let hasNewRequests = sessionChanged && observeRequests()
+      if sessionChanged {
+        expandedIDs.formIntersection(parent.sessionTree.nodeIDs)
+        observedSession = parent.sessionTree
       }
-      for node in nodes { inspect(node) }
-      let hasNewRequests = observeRequests(nextSignature.compactMap(\.flowID))
-      branchHighlightStarted.removeAll(keepingCapacity: true)
-      @discardableResult func collectHighlights(_ node: FlowURLNode) -> TimeInterval? {
-        if let flow = node.flow { return highlightStarted[flow.id] }
-        let newest = (node.children ?? []).compactMap { collectHighlights($0) }.max()
-        if let newest { branchHighlightStarted[node.id] = newest }
-        return newest
-      }
-      for node in nodes { collectHighlights(node) }
       let justEnabledFollow = parent.followLatest && !wasFollowing
       wasFollowing = parent.followLatest
       suppressSelection = true
       defer { suppressSelection = false }
-      if let liveIDs = parent.liveNodeIDs { expandedIDs.formIntersection(liveIDs) }
-      if signature != nextSignature {
+      if hierarchyChanged {
         let scrollPosition = scroll.contentView.bounds.origin
         let oldTop = max(0, outline.row(at: NSPoint(x: 1, y: scrollPosition.y)))
         let oldVisibleIDs = (0..<outline.numberOfRows).compactMap { row -> (String, Int)? in
@@ -182,8 +166,8 @@ struct URLTreeTable: NSViewRepresentable {
           return (item.id, row)
         }
         let topOffset = outline.numberOfRows > oldTop ? scrollPosition.y - outline.rect(ofRow: oldTop).minY : 0
-        signature = nextSignature
-        roots = nodes.map(Item.init)
+        displayedTree = parent.tree
+        roots = parent.tree.roots.map(Item.init)
         byID = [:]
         leaves = [:]
         func index(_ item: Item) {
@@ -192,7 +176,7 @@ struct URLTreeTable: NSViewRepresentable {
           for child in item.children ?? [] { index(child) }
         }
         for root in roots { index(root) }
-        if parent.liveNodeIDs == nil { expandedIDs.formIntersection(Set(byID.keys)) }
+
         restoring = true
         outline.reloadData()
         func restore(_ item: Item) {
@@ -216,8 +200,18 @@ struct URLTreeTable: NSViewRepresentable {
         scroll.contentView.scroll(to: restoredPosition)
         scroll.reflectScrolledClipView(scroll.contentView)
       }
+      if hierarchyChanged || hasNewRequests {
+        branchHighlightStarted.removeAll(keepingCapacity: true)
+        for (id, start) in highlightStarted {
+          var ancestor = leaves[id]?.parent
+          while let item = ancestor {
+            branchHighlightStarted[item.id] = max(start, branchHighlightStarted[item.id] ?? 0)
+            ancestor = item.parent
+          }
+        }
+      }
       if selectedID != nil { selectedDirectoryID = nil }
-      if let id = selectedDirectoryID, let live = parent.liveNodeIDs, !live.contains(id) { selectedDirectoryID = nil }
+      if let id = selectedDirectoryID, !parent.sessionTree.nodeIDs.contains(id) { selectedDirectoryID = nil }
       let selected = selectedID.flatMap { leaves[$0] } ?? selectedDirectoryID.flatMap { byID[$0] }
       let row = selected.map { outline.row(forItem: $0) } ?? -1
       if row >= 0 {
@@ -273,22 +267,13 @@ struct URLTreeTable: NSViewRepresentable {
 
     // Observe the complete session, not the filtered tree. Search, expansion and
     // response updates must not make an existing request look new again.
-    private func observeRequests(_ visibleIDs: [String]) -> Bool {
-      let completeIDs = parent.liveNodeIDs.map { ids in
-        Set(ids.compactMap { $0.hasPrefix("flow:") ? String($0.dropFirst(5)) : nil })
-      }
-      let currentIDs = completeIDs ?? Set(visibleIDs)
-      let hasNewRequests = observedFlowIDs.map { !currentIDs.subtracting($0).isEmpty } ?? false
+    private func observeRequests() -> Bool {
+      guard let previous = observedSession else { return false }
+      let currentIDs = parent.sessionTree.flowIDs
+      let arrivals = currentIDs.subtracting(previous.flowIDs)
       let now = ProcessInfo.processInfo.systemUptime
-      if let observedFlowIDs {
-        for id in currentIDs.subtracting(observedFlowIDs) { highlightStarted[id] = now }
-      }
-      if completeIDs != nil {
-        observedFlowIDs = currentIDs
-        highlightStarted = highlightStarted.filter { currentIDs.contains($0.key) }
-      } else {
-        observedFlowIDs = (observedFlowIDs ?? []).union(currentIDs)
-      }
+      for id in arrivals { highlightStarted[id] = now }
+      highlightStarted = highlightStarted.filter { currentIDs.contains($0.key) }
       if !highlightStarted.isEmpty, highlightTimer == nil {
         let timer = Timer(timeInterval: 1.0 / 20, repeats: true) { [weak self] _ in
           MainActor.assumeIsolated { self?.refreshHighlights() }
@@ -297,7 +282,7 @@ struct URLTreeTable: NSViewRepresentable {
         highlightTimer = timer
         RunLoop.main.add(timer, forMode: .common)
       }
-      return hasNewRequests
+      return !arrivals.isEmpty
     }
 
     func stopHighlighting() {
