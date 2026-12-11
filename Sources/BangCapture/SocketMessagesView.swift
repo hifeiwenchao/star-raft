@@ -288,26 +288,37 @@ private struct SocketMessageTable: NSViewRepresentable {
     let changed = previous != rows
     let justEnabled = followLatest && !coordinator.wasFollowing
     coordinator.wasFollowing = followLatest
-    let oldTop = table.rows(in: scroll.contentView.bounds).location
-    let anchorID = previous.indices.contains(oldTop) ? previous[oldTop].id : nil
-    let offset = oldTop == NSNotFound ? 0 : scroll.contentView.bounds.minY - table.rect(ofRow: oldTop).minY
+
     coordinator.updating = true
+    defer { coordinator.updating = false }
     if changed {
+      let appended = rows.count > previous.count && rows.starts(with: previous)
+      let clip = scroll.contentView
+      let top = table.rows(in: table.visibleRect).location
+      let anchor = previous.indices.contains(top) ? previous[top].id : nil
+      let offset = anchor == nil ? 0 : clip.bounds.minY - table.rect(ofRow: top).minY
       coordinator.rows = rows
-      table.reloadData()
+      if appended {
+        // Existing visible cells retain their selection and scroll position.
+        table.noteNumberOfRowsChanged()
+      } else {
+        table.reloadData()
+        if !followLatest, let anchor, let index = rows.firstIndex(where: { $0.id == anchor }) {
+          var bounds = clip.bounds
+          bounds.origin.y = table.rect(ofRow: index).minY + offset
+          clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
+          scroll.reflectScrolledClipView(clip)
+        }
+      }
     }
-    if let selectedID, let index = rows.firstIndex(where: { $0.id == selectedID }) {
-      table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
-    } else { table.deselectAll(nil) }
-    // Filtering or resuming may move the viewport, but never selects a new message.
+    let selection = selectedID.flatMap { id in rows.firstIndex { $0.id == id } } ?? -1
+    if table.selectedRow != selection {
+      if selection < 0 { table.deselectAll(nil) }
+      else { table.selectRowIndexes(IndexSet(integer: selection), byExtendingSelection: false) }
+    }
     if followLatest && !rows.isEmpty && (justEnabled || previous.last?.id != rows.last?.id) {
       table.scrollRowToVisible(rows.count - 1)
-    } else if changed, let anchorID, let index = rows.firstIndex(where: { $0.id == anchorID }) {
-      let y = table.rect(ofRow: index).minY + offset
-      scroll.contentView.scroll(to: NSPoint(x: scroll.contentView.bounds.minX, y: max(0, y)))
-      scroll.reflectScrolledClipView(scroll.contentView)
     }
-    coordinator.updating = false
   }
   static func dismantleNSView(_ view: NSScrollView, coordinator: Coordinator) {
     NotificationCenter.default.removeObserver(coordinator)
@@ -340,7 +351,9 @@ private struct SocketMessageTable: NSViewRepresentable {
     func tableViewSelectionDidChange(_ notification: Notification) {
       guard !updating, let table = notification.object as? NSTableView else { return }
       let index = table.selectedRow
-      parent.selectedID = rows.indices.contains(index) ? rows[index].id : nil
+      let id = rows.indices.contains(index) ? rows[index].id : nil
+      if id != nil, index < rows.count - 1, parent.followLatest { parent.followLatest = false }
+      if parent.selectedID != id { parent.selectedID = id }
     }
     func observe(_ scroll: NSScrollView) {
       NotificationCenter.default.addObserver(self, selector: #selector(startScroll(_:)),
