@@ -19,13 +19,25 @@ struct URLTreeTable: NSViewRepresentable {
   var onDecrypt: ((String) -> Void)?
   var onMock: ((String) -> Void)? = nil
   var onThrottle: (() -> Void)? = nil
+  var canReplay: (String) -> Bool
+  var onEditReplay: ((String) -> Void)?
+  var onRepeat: ((String) -> Void)?
+  var onCopyCurl: ((String) -> Void)?
+  var onAnnotate: ((String) -> Void)?
 
   init(tree: RequestTreeSnapshot, sessionTree: RequestTreeSnapshot, selectedID: Binding<String?>, followLatest: Binding<Bool> = .constant(false),
     requestStates: [String: RequestVisualState] = [:], annotations: [String: CaptureAnnotation] = [:],
     latestFlowID: String? = nil,
     onMap: ((String) -> Void)? = nil, onExclude: ((String) -> Void)? = nil,
     onMapDirectory: ((String) -> Void)? = nil, onRecording: ((String, Bool) -> Void)? = nil,
-    onMapLocal: ((String) -> Void)? = nil, onThrottle: (() -> Void)? = nil, onMock: ((String) -> Void)? = nil, onDecrypt: ((String) -> Void)? = nil) {
+    onMapLocal: ((String) -> Void)? = nil, onThrottle: (() -> Void)? = nil, onMock: ((String) -> Void)? = nil, onDecrypt: ((String) -> Void)? = nil,
+    canReplay: @escaping (String) -> Bool = { _ in false }, onEditReplay: ((String) -> Void)? = nil,
+    onRepeat: ((String) -> Void)? = nil, onCopyCurl: ((String) -> Void)? = nil, onAnnotate: ((String) -> Void)? = nil) {
+    self.canReplay = canReplay
+    self.onEditReplay = onEditReplay
+    self.onRepeat = onRepeat
+    self.onCopyCurl = onCopyCurl
+    self.onAnnotate = onAnnotate
     self.onDecrypt = onDecrypt
     self.onMock = onMock
     self.tree = tree
@@ -361,6 +373,10 @@ struct URLTreeTable: NSViewRepresentable {
       guard let outline, outline.clickedRow >= 0,
         let item = outline.item(atRow: outline.clickedRow) as? Item else { return }
       guard let source = item.flowID ?? item.directoryMappingURL else { return }
+      if let id = item.flowID {
+        addRequestActions(to: menu, id: id)
+        menu.addItem(.separator())
+      }
       let remoteAction = item.flowID == nil ? #selector(mapDirectory(_:)) : #selector(mapRequest(_:))
       let canMapRemote = item.flowID == nil ? parent.onMapDirectory != nil : parent.onMap != nil
       for (title, action, enabled) in [
@@ -391,6 +407,38 @@ struct URLTreeTable: NSViewRepresentable {
       throttle.target = self
       throttle.isEnabled = parent.onThrottle != nil
       menu.addItem(throttle)
+    }
+
+    private func addRequestActions(to menu: NSMenu, id: String) {
+      func add(_ title: String, to targetMenu: NSMenu, action: Selector, enabled: Bool) {
+        let entry = targetMenu.addItem(withTitle: title, action: action, keyEquivalent: "")
+        entry.target = self
+        entry.representedObject = id
+        entry.isEnabled = enabled
+      }
+      let replay = menu.addItem(withTitle: "重发", action: nil, keyEquivalent: "")
+      let replayMenu = NSMenu()
+      replayMenu.autoenablesItems = false
+      let allowed = parent.canReplay(id)
+      add("编辑并重发…", to: replayMenu, action: #selector(editReplay(_:)), enabled: allowed && parent.onEditReplay != nil)
+      add("原样重发", to: replayMenu, action: #selector(repeatRequest(_:)), enabled: allowed && parent.onRepeat != nil)
+      replay.submenu = replayMenu
+      replay.isEnabled = replayMenu.items.contains { $0.isEnabled }
+      add("复制 cURL", to: menu, action: #selector(copyCurl(_:)), enabled: parent.onCopyCurl != nil)
+      add("标记…", to: menu, action: #selector(annotate(_:)), enabled: parent.onAnnotate != nil)
+    }
+
+    @objc private func editReplay(_ sender: NSMenuItem) {
+      if let id = sender.representedObject as? String, parent.canReplay(id) { parent.onEditReplay?(id) }
+    }
+    @objc private func repeatRequest(_ sender: NSMenuItem) {
+      if let id = sender.representedObject as? String, parent.canReplay(id) { parent.onRepeat?(id) }
+    }
+    @objc private func copyCurl(_ sender: NSMenuItem) {
+      if let id = sender.representedObject as? String { parent.onCopyCurl?(id) }
+    }
+    @objc private func annotate(_ sender: NSMenuItem) {
+      if let id = sender.representedObject as? String { parent.onAnnotate?(id) }
     }
 
     private func addRecordingItems(to menu: NSMenu, source: String) {

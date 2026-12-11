@@ -9,6 +9,7 @@ struct ContentView: View {
     let sample: CaptureFlow?
   }
   @State private var ruleSelection: RuleSelection?
+  @State private var annotationTarget: CaptureFlow?
   @State private var analysis: AnalysisSnapshot?
   private struct AnalysisSnapshot: Identifiable { let id = UUID(); let flows: [CaptureFlow]; let selectedID: String? }
   @State private var detailTab = 0
@@ -36,7 +37,17 @@ struct ContentView: View {
             requestStates: store.requestStates, annotations: store.annotations,
             latestFlowID: store.filteredFlows.last?.id, onMap: store.prepareMapping, onExclude: store.prepareExclusion,
             onMapDirectory: store.prepareDirectoryMapping, onRecording: { store.prepareRecording($0, include: $1) },
-            onMapLocal: store.prepareLocalMapping, onThrottle: store.prepareThrottle, onMock: store.createMock, onDecrypt: openDecryption)
+            onMapLocal: store.prepareLocalMapping, onThrottle: store.prepareThrottle, onMock: store.createMock, onDecrypt: openDecryption,
+            canReplay: { id in
+              guard let flow = request(id) else { return false }
+              return store.state == .running && !store.isReplayingRequest && flow.webSocket == nil
+            },
+            onEditReplay: { id in if let flow = request(id) { store.prepareReplay(flow) } },
+            onRepeat: { id in if let flow = request(id) { store.repeatRequest(flow) } },
+            onCopyCurl: { id in
+              if let flow = request(id) { store.copy(FlowActions.curlCommand(for: flow)) }
+            },
+            onAnnotate: { annotationTarget = request($0) })
         }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
         Divider()
@@ -172,6 +183,8 @@ struct ContentView: View {
       ProxySettingsView()
     }.sheet(isPresented: Binding(get: { store.requestToEdit != nil }, set: { if !$0 { store.requestToEdit = nil } })) {
       if let draft = store.requestToEdit { RequestEditorView(draft: draft) { store.replayRequest($0) } }
+    }.sheet(item: $annotationTarget) { flow in
+      CaptureAnnotationEditor(flow: flow)
     }.sheet(item: $ruleSelection) { selection in
       DecryptionRulesView(store: store.decryptionRules, initialURL: selection.url, sample: selection.sample)
     }.sheet(item: $analysis) { snapshot in
@@ -190,6 +203,10 @@ struct ContentView: View {
       BreakpointView()
     }.frame(minWidth: 900, minHeight: 600)
   }
+  private func request(_ id: String) -> CaptureFlow? {
+    store.flows.first { $0.id == id }
+  }
+
   private func openDecryption(_ source: String) {
     if let flow = store.flows.first(where: { $0.id == source }) {
       var url = URLComponents(string: flow.url)

@@ -46,49 +46,43 @@ struct CaptureAnnotationFilterMenu: View {
   }
 }
 
-struct CaptureAnnotationButton: View {
+struct CaptureAnnotationEditor: View {
   @EnvironmentObject private var store: AppStore
-  let flow: CaptureFlow
-  @State private var editing = false
-  @State private var draft = CaptureAnnotation()
+  @Environment(\.dismiss) private var dismiss
+  let flowID: String
+  @State private var draft: CaptureAnnotation
+
+  init(flow: CaptureFlow) {
+    flowID = flow.id
+    _draft = State(initialValue: flow.annotation ?? CaptureAnnotation())
+  }
 
   var body: some View {
-    Button {
-      draft = flow.annotation ?? CaptureAnnotation()
-      editing = true
-    } label: {
-      Label("标记", systemImage: flow.annotation?.isFavorite == true ? "star.fill" : (flow.annotation == nil ? "tag" : "tag.fill"))
-        .foregroundStyle(flow.annotation?.color?.tint ?? .primary)
-    }
-    .help("收藏、颜色与备注").accessibilityLabel("编辑请求标记")
-    .onChange(of: flow.id) { _, _ in editing = false }
-    .popover(isPresented: $editing) {
-      VStack(alignment: .leading, spacing: 12) {
-        Toggle("收藏请求", isOn: $draft.isFavorite)
-        Picker("标记颜色", selection: $draft.color) {
-          Text("无").tag(nil as CaptureAnnotation.ColorMark?)
-          ForEach(CaptureAnnotation.ColorMark.allCases, id: \.self) { color in
-            Label(color.title, systemImage: "circle.fill").foregroundStyle(color.tint).tag(Optional(color))
-          }
-        }
-        TextField("请求备注", text: $draft.note, axis: .vertical)
-          .textFieldStyle(.roundedBorder).lineLimit(2...5)
-        if draft.note.utf8.count > CaptureAnnotation.maximumNoteBytes {
-          Text("备注最多 4 KiB").font(.caption).foregroundStyle(.red)
-        }
-        HStack {
-          Button("取消") { editing = false }
-          Spacer()
-          Button("保存") {
-            store.setAnnotation(draft, for: flow.id)
-            editing = false
-          }
-          .keyboardShortcut(.defaultAction)
-          .disabled(draft.note.utf8.count > CaptureAnnotation.maximumNoteBytes)
+    VStack(alignment: .leading, spacing: 12) {
+      Toggle("收藏请求", isOn: $draft.isFavorite)
+      Picker("标记颜色", selection: $draft.color) {
+        Text("无").tag(nil as CaptureAnnotation.ColorMark?)
+        ForEach(CaptureAnnotation.ColorMark.allCases, id: \.self) { color in
+          Label(color.title, systemImage: "circle.fill").foregroundStyle(color.tint).tag(Optional(color))
         }
       }
-      .frame(width: 260).padding(14)
+      TextField("请求备注", text: $draft.note, axis: .vertical)
+        .textFieldStyle(.roundedBorder).lineLimit(2...5)
+      if draft.note.utf8.count > CaptureAnnotation.maximumNoteBytes {
+        Text("备注最多 4 KiB").font(.caption).foregroundStyle(.red)
+      }
+      HStack {
+        Button("取消") { dismiss() }
+        Spacer()
+        Button("保存") {
+          store.setAnnotation(draft, for: flowID)
+          dismiss()
+        }
+        .keyboardShortcut(.defaultAction)
+        .disabled(draft.note.utf8.count > CaptureAnnotation.maximumNoteBytes)
+      }
     }
+    .frame(width: 260).padding(14)
   }
 }
 

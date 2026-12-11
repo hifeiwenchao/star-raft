@@ -15,14 +15,6 @@ struct FlowDetail: View {
           inspectorTab("消息", value: 2).help("WebSocket / MQTT messages")
         }
         Spacer(minLength: 8)
-        Menu("重发") {
-          Button("编辑并重发…") { store.prepareReplay(flow) }
-          Button("原样重发") { store.repeatRequest(flow) }
-        }.fixedSize().disabled(store.state != .running || store.isReplayingRequest || flow.webSocket != nil)
-          .help("通过当前代理发送新的 HTTP 请求，应用当前映射、断点和弱网规则")
-        Button("复制 cURL") { store.copy(FlowActions.curlCommand(for: flow)) }
-          .help("复制原始请求的 cURL 命令")
-        CaptureAnnotationButton(flow: flow)
         if flow.webSocket != nil || flow.socketDiagnostics != nil {
           Button("连接诊断") { showDiagnostics = true }
             .popover(isPresented: $showDiagnostics) { SocketDiagnosticsView(flow: flow) }
