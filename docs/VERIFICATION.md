@@ -272,3 +272,9 @@ Swift消息模型optional兼容旧会话，按flowID增量合并，普通snapsho
 - Swift 136 项、Python 64 项单元测试通过，覆盖解密规则的匹配顺序和本地保存。
 - 进程集成测试覆盖两种语言的调用、二进制正文与请求上下文传递、拒绝截断正文、超时、输出上限和取消。
 - JavaScript 使用 AES 已知向量校验明文。具体业务站点需在规则编辑器中用该站点的密文试运行。
+
+## 2026-12-11 macOS 双架构及跨平台桌面入口
+
+- 在 Apple Silicon 构建并校验 arm64 与 x86_64 两份独立 DMG。Intel 版的 Swift 主程序、JavaScript 解密器、Python 解密器和 mitmdump 均含 x86_64 架构。
+- 在 Rosetta 中执行 Intel 包内组件，验证 AES、DES、临时 CA、HTTP/HTTPS、SSE、双向 WS/WSS 和 MQTT over WebSocket。此项验证运行在 Apple Silicon 上。
+- Swift 138 项、Python 引擎 64 项测试全部通过。可移植界面验证包含 HTTP 响应检查、MQTT 消息选择和按连接清空。目标平台的构建任务另外执行已打包桌面及代理的启动测试。
