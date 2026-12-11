@@ -24,11 +24,11 @@ struct FlowDetail: View {
         Text(flow.method).font(.system(size: 11, weight: .semibold, design: .monospaced))
           .padding(.horizontal, 6).padding(.vertical, 3)
           .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
-        Label(statusText, systemImage: flow.error != nil ? "exclamationmark.circle.fill" : flow.webSocket?.state == "open" ? "network" : flow.endedAt == nil ? "clock" : "checkmark.circle.fill")
+        Label(statusText, systemImage: statusSymbol)
           .foregroundStyle(statusColor)
         Spacer(minLength: 4)
         Label(durationText, systemImage: "timer").help("从请求开始到响应结束的耗时")
-        Label(ByteCountFormatter.string(fromByteCount: Int64(flow.responseBody?.byteCount ?? 0), countStyle: .file), systemImage: "arrow.down")
+        Label(bodySize(flow.observedResponseBytes), systemImage: "arrow.down")
           .help("响应正文大小")
       }.font(.system(size: 11)).padding(.horizontal, 10).padding(.vertical, 7)
       Divider()
@@ -39,21 +39,31 @@ struct FlowDetail: View {
       } else {
         InspectorContents(flow: flow)
       }
-      Divider()
-      Text(verbatim: InspectorPreview.text(flow.effectiveURL)).lineLimit(1)
-        .font(.system(size: 11)).foregroundStyle(.secondary)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 8).padding(.vertical, 4).background(.bar)
-        .help(flow.url == flow.effectiveURL ? flow.url : "原始：\(flow.url)\n转发：\(flow.effectiveURL)")
+      if tab != 0 {
+        Divider()
+        Text(verbatim: InspectorPreview.text(flow.effectiveURL)).lineLimit(1)
+          .font(.system(size: 11)).foregroundStyle(.secondary)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.horizontal, 8).padding(.vertical, 4).background(.bar)
+          .help(flow.url == flow.effectiveURL ? flow.url : "原始：\(flow.url)\n转发：\(flow.effectiveURL)")
+      }
     }.frame(maxWidth: .infinity, maxHeight: .infinity)
       .onChange(of: flow.id) { _, _ in if tab == 2, flow.webSocket == nil { tab = 0 } }
   }
 
   private var statusText: String {
     if flow.error != nil { return "请求失败" }
+    if let code = flow.statusCode, code >= 400 { return [String(code), flow.reason].compactMap { $0 }.joined(separator: " ") }
     if let socket = flow.webSocket { return socket.state == "open" ? "WebSocket 已连接" : "WebSocket 已关闭" }
     if let code = flow.statusCode { return "\(code) \(flow.reason ?? "")" }
     return flow.endedAt == nil ? "等待响应" : "已完成"
+  }
+  private var statusSymbol: String {
+    switch RequestVisualState(flow: flow) {
+    case .failed: return "exclamationmark.triangle.fill"
+    case .receiving: return flow.webSocket?.state == "open" ? "network" : "clock"
+    case .complete: return "checkmark.circle.fill"
+    }
   }
   private var statusColor: Color {
     if flow.error != nil || (flow.statusCode ?? 0) >= 400 { return .red }
@@ -76,51 +86,74 @@ struct FlowDetail: View {
   }
 }
 
+private func bodySize(_ count: Int?) -> String {
+  guard let count else { return "—" }
+  return count == 0 ? "0 B" : ByteCountFormatter.string(fromByteCount: Int64(count), countStyle: .file)
+}
+
 private struct InspectorOverview: View {
   let flow: CaptureFlow
-  private func row(_ name: String, _ value: String) -> InspectorRow {
-    InspectorRow(id: name, name: name, value: value)
+  @EnvironmentObject private var store: AppStore
+  @State private var connectionExpanded = false
+  @State private var timingExpanded = false
+  @State private var sizeExpanded = false
+
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 10) {
+        field("原始 URL", flow.url)
+        if flow.effectiveURL != flow.url { field("转发至", flow.effectiveURL) }
+        if let error = flow.error { field("错误", error, color: .red) }
+        Divider()
+        DisclosureGroup("连接信息", isExpanded: $connectionExpanded) {
+          if connectionExpanded {
+            field("协议", flow.httpVersion)
+            field("请求方法", flow.method)
+            field("Scheme", flow.scheme)
+            field("主机", flow.host)
+            field("端口", String(flow.port))
+            field("请求类型", flow.requestBody?.mimeType ?? "—")
+            field("响应类型", flow.responseBody?.mimeType ?? "—")
+            field("Connection", flow.responseHeaders.first { $0.name.lowercased() == "connection" }?.value ?? "—")
+          }
+        }
+        DisclosureGroup("详细计时", isExpanded: $timingExpanded) {
+          if timingExpanded {
+            field("请求开始", date(flow.startedAt))
+            field("响应结束", flow.endedAt.map(date) ?? "—")
+          }
+        }
+        DisclosureGroup("传输大小", isExpanded: $sizeExpanded) {
+          if sizeExpanded {
+            field("请求正文", size(flow.requestBody?.byteCount))
+            field("响应正文", size(flow.observedResponseBytes))
+            field("请求传输大小", size(flow.requestBody?.wireByteCount))
+            field("响应传输大小", size(flow.responseBody?.wireByteCount))
+            field("已保留请求正文", retained(flow.requestBody))
+            field("已保留响应正文", retained(flow.responseBody))
+          }
+        }
+      }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
+    }.font(.system(size: 12))
   }
-  private var rows: [InspectorRow] {
-    let request = flow.requestBody
-    let response = flow.responseBody
-    return [
-      row("地址 · Address", ""),
-      row("原始 URL", flow.url),
-      row("转发至 · Mapped To", flow.mappedURL ?? "—"),
-      row("连接 · Connection", ""),
-      row("状态 · Status", flow.error != nil ? "失败" : flow.endedAt == nil ? "接收中" : "已完成"),
-      row("错误 · Error", flow.error ?? "—"),
-      row("状态码 · Code", flow.statusCode.map { "\($0) \(flow.reason ?? "")" } ?? "—"),
-      row("Protocol", flow.httpVersion),
-      row("Method", flow.method),
-      row("Scheme", flow.scheme.uppercased()),
-      row("Host", flow.host),
-      row("Port", "\(flow.port)"),
-      row("Content-Type", response?.mimeType ?? "—"),
-      row("Request Content-Type", request?.mimeType ?? "—"),
-      row("Connection", flow.responseHeaders.first { $0.name.lowercased() == "connection" }?.value ?? "—"),
-      row("时间 · Timing", ""),
-      row("    Request Start Time", date(flow.startedAt)),
-      row("    Response End Time", flow.endedAt.map(date) ?? "—"),
-      row("    Duration", flow.endedAt.map { String(format: "%.1f ms", max(0, $0 - flow.startedAt) * 1000) } ?? "接收中"),
-      row("大小 · Size", ""),
-      row("    Request Body", size(request?.byteCount)),
-      row("    Response Body", size(response?.byteCount)),
-      row("    Request Body (wire)", size(request?.wireByteCount)),
-      row("    Response Body (wire)", size(response?.wireByteCount)),
-      row("    Retained Request Body", retained(request)),
-      row("    Retained Response Body", retained(response)),
-    ]
+
+  private func field(_ name: String, _ value: String, color: Color = .primary) -> some View {
+    HStack(alignment: .firstTextBaseline, spacing: 10) {
+      Text(name).foregroundStyle(.secondary).frame(width: 100, alignment: .leading)
+      Text(verbatim: InspectorPreview.text(value)).foregroundStyle(color)
+        .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+    }.contextMenu {
+      Button("复制完整值") { store.copy(value) }
+      Button("复制名称") { store.copy(name) }
+    }
   }
-  var body: some View { InspectorKeyValueTable(rows: rows) }
   private func date(_ timestamp: Double) -> String {
     guard timestamp.isFinite else { return "—" }
     return Date(timeIntervalSince1970: timestamp).formatted(date: .numeric, time: .standard)
   }
   private func size(_ count: Int?) -> String {
-    guard let count else { return "—" }
-    return ByteCountFormatter.string(fromByteCount: Int64(count), countStyle: .file) + " (\(count) bytes)"
+    guard let count, count > 0 else { return bodySize(count) }
+    return bodySize(count) + " (\(count) bytes)"
   }
   private func retained(_ body: CapturedBody?) -> String {
     guard let body else { return "—" }

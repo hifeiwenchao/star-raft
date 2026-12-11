@@ -24,25 +24,18 @@ extension CaptureAnnotation.ColorMark {
   }
 }
 
-struct CaptureAnnotationFilterMenu: View {
+struct CaptureAnnotationFilterPicker: View {
   @EnvironmentObject private var store: AppStore
 
   var body: some View {
-    Menu {
-      Picker("请求标记", selection: $store.annotationFilter) {
-        Text("全部请求").tag(CaptureAnnotationFilter.all)
-        Text("已收藏").tag(CaptureAnnotationFilter.favorites)
-        Text("有备注").tag(CaptureAnnotationFilter.notes)
-        ForEach(CaptureAnnotation.ColorMark.allCases, id: \.self) { color in
-          Text(color.title).tag(CaptureAnnotationFilter.marked(color))
-        }
-      }.pickerStyle(.inline)
-    } label: {
-      Image(systemName: store.annotationFilter == .all ? "tag" : "tag.fill")
-        .foregroundStyle(store.annotationFilter == .all ? Color.secondary : .accentColor)
+    Picker("请求标记", selection: $store.annotationFilter) {
+      Text("全部请求").tag(CaptureAnnotationFilter.all)
+      Text("已收藏").tag(CaptureAnnotationFilter.favorites)
+      Text("有备注").tag(CaptureAnnotationFilter.notes)
+      ForEach(CaptureAnnotation.ColorMark.allCases, id: \.self) { color in
+        Text(color.title).tag(CaptureAnnotationFilter.marked(color))
+      }
     }
-    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-    .help("按收藏、颜色或备注筛选").accessibilityLabel("按标记筛选")
   }
 }
 

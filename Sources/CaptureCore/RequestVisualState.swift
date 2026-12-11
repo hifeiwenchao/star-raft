@@ -24,3 +24,12 @@ public enum RequestVisualState: Equatable, Sendable {
     }
   }
 }
+
+public extension CaptureFlow {
+  /// A partial zero-byte sample is not evidence of an empty response.
+  var observedResponseBytes: Int? {
+    guard let body = responseBody else { return nil }
+    if body.byteCount == 0 && (body.truncated || endedAt == nil) { return nil }
+    return body.byteCount
+  }
+}

@@ -2,26 +2,31 @@ import CaptureCore
 import Foundation
 import SwiftUI
 
+private enum ReadingLayout: String {
+  case split, request, response
+}
+
 struct InspectorContents: View {
   @EnvironmentObject private var store: AppStore
   let flow: CaptureFlow
   @AppStorage("inspectorRequestRatio") private var requestRatio = 0.5
-  @State private var layout = 0
+  @AppStorage("inspectorReadingLayout") private var layout = ReadingLayout.split
   @State private var dragStartRatio: Double?
+
+  private var ratio: Double {
+    min(0.8, max(0.2, requestRatio.isFinite ? requestRatio : 0.5))
+  }
 
   var body: some View {
     VStack(spacing: 0) {
       HStack {
-        Text("阅读布局").foregroundStyle(.secondary)
         Picker("阅读布局", selection: $layout) {
-          Text("上下分栏").tag(0)
-          Text("仅请求").tag(1)
-          Text("仅响应").tag(2)
+          Text("上下分栏").tag(ReadingLayout.split)
+          Text("仅请求").tag(ReadingLayout.request)
+          Text("仅响应").tag(ReadingLayout.response)
         }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: 260)
         Spacer(minLength: 0)
-        if layout != 0 {
-          Button("恢复分栏") { layout = 0 }
-        } else {
+        if layout == .split && abs(ratio - 0.5) > 0.0001 {
           Button("均分") { requestRatio = 0.5 }
             .help("恢复请求与响应各占一半")
         }
@@ -29,20 +34,19 @@ struct InspectorContents: View {
         .padding(.horizontal, 10).padding(.vertical, 5).background(.bar)
       Divider()
       GeometryReader { geometry in
-        let available = max(0, geometry.size.height - (layout == 0 ? 7 : 0))
-        let ratio = min(0.8, max(0.2, requestRatio.isFinite ? requestRatio : 0.5))
-        let requestHeight = layout == 2 ? 0 : layout == 1 ? available : available * ratio
-        let responseHeight = layout == 1 ? 0 : layout == 2 ? available : available - requestHeight
+        let available = max(0, geometry.size.height - (layout == .split ? 7 : 0))
+        let requestHeight = layout == .response ? 0 : layout == .request ? available : available * ratio
+        let responseHeight = layout == .request ? 0 : layout == .response ? available : available - requestHeight
         VStack(spacing: 0) {
           MessageInspector(flow: flow, isRequest: true)
-            .frame(height: requestHeight).clipped().opacity(layout == 2 ? 0 : 1)
-            .allowsHitTesting(layout != 2).accessibilityHidden(layout == 2)
+            .frame(height: requestHeight).clipped().opacity(layout == .response ? 0 : 1)
+            .allowsHitTesting(layout != .response).accessibilityHidden(layout == .response)
           Rectangle().fill(Color.secondary.opacity(0.12))
             .overlay { Capsule().fill(Color.secondary.opacity(0.5)).frame(width: 28, height: 2) }
-            .frame(height: layout == 0 ? 7 : 0).clipped()
+            .frame(height: layout == .split ? 7 : 0).clipped()
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 1).onChanged { value in
-              guard layout == 0, available > 0 else { return }
+              guard layout == .split, available > 0 else { return }
               if dragStartRatio == nil { dragStartRatio = ratio }
               requestRatio = min(0.8, max(0.2, (dragStartRatio ?? ratio) + value.translation.height / available))
             }.onEnded { _ in dragStartRatio = nil })
@@ -50,12 +54,12 @@ struct InspectorContents: View {
             .accessibilityValue("请求占比 \(Int(ratio * 100))%")
             .accessibilityAdjustableAction { direction in
               requestRatio = min(0.8, max(0.2, ratio + (direction == .increment ? 0.05 : -0.05)))
-            }.accessibilityHidden(layout != 0)
-          ResponsePreviewSwitcher(flow: flow, rules: store.decryptionRules, visible: layout != 1) {
+            }.accessibilityHidden(layout != .split)
+          ResponsePreviewSwitcher(flow: flow, rules: store.decryptionRules, visible: layout != .request) {
             MessageInspector(flow: flow, isRequest: false)
           }
-            .frame(height: responseHeight).clipped().opacity(layout == 1 ? 0 : 1)
-            .allowsHitTesting(layout != 1).accessibilityHidden(layout == 1)
+            .frame(height: responseHeight).clipped().opacity(layout == .request ? 0 : 1)
+            .allowsHitTesting(layout != .request).accessibilityHidden(layout == .request)
         }
       }
     }

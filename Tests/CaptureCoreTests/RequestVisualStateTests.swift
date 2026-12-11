@@ -9,6 +9,20 @@ final class RequestVisualStateTests: XCTestCase {
       requestBody: nil, responseBody: nil, error: nil)
   }
 
+  func testObservedBodyDistinguishesWaitingPartialAndEmptyResponses() {
+    var request = flow()
+    XCTAssertNil(request.observedResponseBytes)
+    request.responseBody = CapturedBody(text: "", base64: nil, byteCount: 0, truncated: true, mimeType: "")
+    XCTAssertNil(request.observedResponseBytes)
+    request.responseBody?.byteCount = 12
+    XCTAssertEqual(request.observedResponseBytes, 12)
+    request.endedAt = 2
+    request.responseBody?.byteCount = 0
+    XCTAssertNil(request.observedResponseBytes)
+    request.responseBody?.truncated = false
+    XCTAssertEqual(request.observedResponseBytes, 0)
+  }
+
   func testReceivingUntilResponseEnds() {
     var request = flow()
     XCTAssertEqual(RequestVisualState(flow: request), .receiving)

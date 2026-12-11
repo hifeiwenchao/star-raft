@@ -1,21 +1,22 @@
 import CaptureCore
 import SwiftUI
 
-/// Fixed three-row layout; changing a filter never changes the sidebar height.
 struct RequestFiltersView: View {
   @EnvironmentObject private var store: AppStore
+  @State private var showingFilters = false
 
-  private var hasFilters: Bool {
-    store.annotationFilter != .all || !store.protocolFilter.isEmpty || !store.methodFilter.isEmpty
-      || !store.statusFilter.isEmpty || !store.hostFilter.isEmpty
+  private var activeCount: Int {
+    [!store.protocolFilter.isEmpty, !store.methodFilter.isEmpty, !store.statusFilter.isEmpty,
+     !store.hostFilter.isEmpty, store.annotationFilter != .all].filter { $0 }.count
   }
 
   var body: some View {
-    VStack(spacing: 6) {
+    HStack(spacing: 6) {
       HStack(spacing: 6) {
         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-        TextField("搜索域名、路径、方法、状态码", text: $store.search)
+        TextField("搜索请求", text: $store.search)
           .textFieldStyle(.plain)
+          .help("搜索域名、路径、方法或状态码")
         if !store.search.isEmpty {
           Button { store.search = "" } label: { Image(systemName: "xmark.circle.fill") }
             .buttonStyle(.plain).foregroundStyle(.secondary)
@@ -26,68 +27,71 @@ struct RequestFiltersView: View {
       .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 5))
       .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(store.search.isEmpty ? Color.primary.opacity(0.1) : Color.accentColor.opacity(0.6)))
 
-      HStack(spacing: 6) {
-        RequestFilterMenu(title: "协议", selection: $store.protocolFilter,
-          options: [("", "全部协议"), ("http", "HTTP"), ("websocket", "WebSocket"), ("mqtt", "MQTT / WS")])
-        RequestFilterMenu(title: "方法", selection: $store.methodFilter,
-          options: [("", "全部方法")] + store.methodOptions.map { ($0, TextPreview.make($0, maxBytes: 32, lineBytes: 32).text) })
-        RequestFilterMenu(title: "状态", selection: $store.statusFilter,
-          options: [("", "全部状态")] + ["2xx", "3xx", "4xx", "5xx", "失败", "进行中"].map { ($0, $0) })
+      Button { showingFilters.toggle() } label: {
+        HStack(spacing: 4) {
+          Image(systemName: "line.3.horizontal.decrease.circle")
+          Text("筛选")
+          if activeCount > 0 { Text("\(activeCount)").bold().monospacedDigit() }
+        }
+        .foregroundStyle(activeCount == 0 ? Color.primary : Color.accentColor)
       }
+      .controlSize(.small).fixedSize()
+      .accessibilityLabel("请求筛选").accessibilityValue("已启用 \(activeCount) 项")
+      .popover(isPresented: $showingFilters, arrowEdge: .bottom) { filterPanel }
+    }
+    .font(.system(size: 12)).padding(.horizontal, 8).padding(.vertical, 6)
+  }
 
-      HStack(spacing: 6) {
-        CaptureAnnotationFilterMenu()
-        Image(systemName: "globe").foregroundStyle(.secondary)
-        TextField("限定域名（可输入部分名称）", text: $store.hostFilter)
-          .textFieldStyle(.plain).frame(minWidth: 0)
-        Button {
+  private var filterPanel: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Text("请求筛选").font(.headline)
+      Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
+        GridRow {
+          Text("协议")
+          Picker("协议", selection: $store.protocolFilter) {
+            Text("全部协议").tag("")
+            Text("HTTP").tag("http")
+            Text("WebSocket").tag("websocket")
+            Text("MQTT / WS").tag("mqtt")
+          }
+        }
+        GridRow {
+          Text("方法")
+          Picker("方法", selection: $store.methodFilter) {
+            Text("全部方法").tag("")
+            ForEach(store.methodOptions, id: \.self) { method in
+              Text(verbatim: TextPreview.make(method, maxBytes: 32, lineBytes: 32).text).tag(method)
+            }
+          }
+        }
+        GridRow {
+          Text("状态")
+          Picker("状态", selection: $store.statusFilter) {
+            Text("全部状态").tag("")
+            ForEach(["2xx", "3xx", "4xx", "5xx", "失败", "进行中"], id: \.self) { Text($0).tag($0) }
+          }
+        }
+        GridRow {
+          Text("域名")
+          TextField("输入完整或部分域名", text: $store.hostFilter).accessibilityLabel("域名")
+        }
+        GridRow {
+          Text("标记")
+          CaptureAnnotationFilterPicker()
+        }
+      }.labelsHidden().pickerStyle(.menu)
+      Divider()
+      HStack {
+        Button("重置筛选") {
           store.protocolFilter = ""
           store.methodFilter = ""
           store.statusFilter = ""
           store.hostFilter = ""
           store.annotationFilter = .all
-        } label: {
-          Image(systemName: "arrow.counterclockwise").frame(width: 18, height: 20).contentShape(Rectangle())
-        }.buttonStyle(.plain).foregroundStyle(.secondary)
-          .disabled(!hasFilters).opacity(hasFilters ? 1 : 0.35)
-          .help("重置协议、方法、状态和域名筛选").accessibilityLabel("重置组合筛选")
+        }.disabled(activeCount == 0)
+        Spacer()
+        Button("完成") { showingFilters = false }.keyboardShortcut(.defaultAction)
       }
-      .padding(.horizontal, 8).frame(height: 26)
-      .background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 5))
-      .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(store.hostFilter.isEmpty ? Color.clear : Color.accentColor.opacity(0.6)))
-    }
-    .font(.system(size: 11))
-    .padding(10)
-  }
-}
-
-private struct RequestFilterMenu: View {
-  let title: String
-  @Binding var selection: String
-  let options: [(value: String, title: String)]
-  private var selectedTitle: String { options.first { $0.value == selection }?.title ?? selection }
-
-  var body: some View {
-    Menu {
-      ForEach(options.indices, id: \.self) { index in
-        Button {
-          selection = options[index].value
-        } label: {
-          if options[index].value == selection {
-            Label(options[index].title, systemImage: "checkmark")
-          } else { Text(options[index].title) }
-        }
-      }
-    } label: {
-      Text(selectedTitle).lineLimit(1).truncationMode(.tail)
-    }
-    .menuStyle(.borderlessButton).menuIndicator(.visible).controlSize(.small)
-    .padding(.horizontal, 6)
-    .frame(minWidth: 0, maxWidth: .infinity, minHeight: 25, maxHeight: 25)
-    .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
-    .foregroundStyle(selection.isEmpty ? Color.primary : Color.accentColor)
-    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(selection.isEmpty ? Color.clear : Color.accentColor.opacity(0.5)))
-    .help("\(title)：\(selectedTitle)")
-    .accessibilityLabel(title).accessibilityValue(selectedTitle)
+    }.padding(14).frame(width: 260)
   }
 }
