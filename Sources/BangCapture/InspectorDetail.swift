@@ -94,9 +94,9 @@ private func bodySize(_ count: Int?) -> String {
 private struct InspectorOverview: View {
   let flow: CaptureFlow
   @EnvironmentObject private var store: AppStore
-  @State private var connectionExpanded = false
-  @State private var timingExpanded = false
-  @State private var sizeExpanded = false
+  @State private var connectionExpanded = true
+  @State private var timingExpanded = true
+  @State private var sizeExpanded = true
 
   var body: some View {
     ScrollView {
