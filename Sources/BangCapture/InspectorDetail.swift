@@ -2,7 +2,6 @@ import CaptureCore
 import SwiftUI
 
 struct FlowDetail: View {
-  @EnvironmentObject var store: AppStore
   let flow: CaptureFlow
   @Binding var tab: Int
   @State private var showDiagnostics = false
@@ -19,14 +18,6 @@ struct FlowDetail: View {
           Button("连接诊断") { showDiagnostics = true }
             .popover(isPresented: $showDiagnostics) { SocketDiagnosticsView(flow: flow) }
         }
-        Menu("更多") {
-          Button("从响应创建 Mock…") { store.createMock(from: flow.id) }
-          if flow.mappedURL != nil {
-            Button("原始请求地址") { store.copy(flow.url) }
-            Button("最终转发地址") { store.copy(flow.effectiveURL) }
-            Button("最终转发请求 cURL") { store.copy(FlowActions.curlCommand(for: flow, useMappedURL: true)) }
-          } else { Button("复制 URL") { store.copy(flow.url) } }
-        }.fixedSize().help("复制地址或最终转发请求")
       }.font(.system(size: 12)).buttonStyle(.borderless)
         .padding(.horizontal, 8).padding(.vertical, 5).background(.bar)
       HStack(spacing: 12) {

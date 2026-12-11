@@ -2,6 +2,19 @@ import AppKit
 import CaptureCore
 import SwiftUI
 
+enum RequestCopyOption: Int {
+  case url, curl, mappedURL, mappedCurl
+
+  func text(for flow: CaptureFlow) -> String {
+    switch self {
+    case .url: return flow.url
+    case .curl: return FlowActions.curlCommand(for: flow)
+    case .mappedURL: return flow.effectiveURL
+    case .mappedCurl: return FlowActions.curlCommand(for: flow, useMappedURL: true)
+    }
+  }
+}
+
 struct URLTreeTable: NSViewRepresentable {
   let tree: RequestTreeSnapshot
   let sessionTree: RequestTreeSnapshot
@@ -22,7 +35,8 @@ struct URLTreeTable: NSViewRepresentable {
   var canReplay: (String) -> Bool
   var onEditReplay: ((String) -> Void)?
   var onRepeat: ((String) -> Void)?
-  var onCopyCurl: ((String) -> Void)?
+  var hasMappedURL: (String) -> Bool
+  var onCopy: ((String, RequestCopyOption) -> Void)?
   var onAnnotate: ((String) -> Void)?
 
   init(tree: RequestTreeSnapshot, sessionTree: RequestTreeSnapshot, selectedID: Binding<String?>, followLatest: Binding<Bool> = .constant(false),
@@ -32,11 +46,13 @@ struct URLTreeTable: NSViewRepresentable {
     onMapDirectory: ((String) -> Void)? = nil, onRecording: ((String, Bool) -> Void)? = nil,
     onMapLocal: ((String) -> Void)? = nil, onThrottle: (() -> Void)? = nil, onMock: ((String) -> Void)? = nil, onDecrypt: ((String) -> Void)? = nil,
     canReplay: @escaping (String) -> Bool = { _ in false }, onEditReplay: ((String) -> Void)? = nil,
-    onRepeat: ((String) -> Void)? = nil, onCopyCurl: ((String) -> Void)? = nil, onAnnotate: ((String) -> Void)? = nil) {
+    onRepeat: ((String) -> Void)? = nil, hasMappedURL: @escaping (String) -> Bool = { _ in false },
+    onCopy: ((String, RequestCopyOption) -> Void)? = nil, onAnnotate: ((String) -> Void)? = nil) {
     self.canReplay = canReplay
     self.onEditReplay = onEditReplay
     self.onRepeat = onRepeat
-    self.onCopyCurl = onCopyCurl
+    self.hasMappedURL = hasMappedURL
+    self.onCopy = onCopy
     self.onAnnotate = onAnnotate
     self.onDecrypt = onDecrypt
     self.onMock = onMock
@@ -424,7 +440,25 @@ struct URLTreeTable: NSViewRepresentable {
       add("原样重发", to: replayMenu, action: #selector(repeatRequest(_:)), enabled: allowed && parent.onRepeat != nil)
       replay.submenu = replayMenu
       replay.isEnabled = replayMenu.items.contains { $0.isEnabled }
-      add("复制 cURL", to: menu, action: #selector(copyCurl(_:)), enabled: parent.onCopyCurl != nil)
+      let copy = menu.addItem(withTitle: "复制", action: nil, keyEquivalent: "")
+      let choices = NSMenu()
+      choices.autoenablesItems = false
+      func addCopy(_ title: String, _ option: RequestCopyOption) {
+        let entry = choices.addItem(withTitle: title, action: #selector(copyRequest(_:)), keyEquivalent: "")
+        entry.target = self
+        entry.representedObject = id
+        entry.tag = option.rawValue
+      }
+      let mapped = parent.hasMappedURL(id)
+      addCopy(mapped ? "原始 URL" : "URL", .url)
+      addCopy(mapped ? "原始请求 cURL" : "cURL", .curl)
+      if mapped {
+        choices.addItem(.separator())
+        addCopy("最终转发 URL", .mappedURL)
+        addCopy("最终转发请求 cURL", .mappedCurl)
+      }
+      copy.submenu = choices
+      copy.isEnabled = parent.onCopy != nil
       add("标记…", to: menu, action: #selector(annotate(_:)), enabled: parent.onAnnotate != nil)
     }
 
@@ -434,8 +468,9 @@ struct URLTreeTable: NSViewRepresentable {
     @objc private func repeatRequest(_ sender: NSMenuItem) {
       if let id = sender.representedObject as? String, parent.canReplay(id) { parent.onRepeat?(id) }
     }
-    @objc private func copyCurl(_ sender: NSMenuItem) {
-      if let id = sender.representedObject as? String { parent.onCopyCurl?(id) }
+    @objc private func copyRequest(_ sender: NSMenuItem) {
+      guard let id = sender.representedObject as? String, let option = RequestCopyOption(rawValue: sender.tag) else { return }
+      parent.onCopy?(id, option)
     }
     @objc private func annotate(_ sender: NSMenuItem) {
       if let id = sender.representedObject as? String { parent.onAnnotate?(id) }

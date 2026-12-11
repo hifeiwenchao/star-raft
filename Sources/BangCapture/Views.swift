@@ -44,8 +44,12 @@ struct ContentView: View {
             },
             onEditReplay: { id in if let flow = request(id) { store.prepareReplay(flow) } },
             onRepeat: { id in if let flow = request(id) { store.repeatRequest(flow) } },
-            onCopyCurl: { id in
-              if let flow = request(id) { store.copy(FlowActions.curlCommand(for: flow)) }
+            hasMappedURL: { id in
+              guard let flow = request(id) else { return false }
+              return flow.effectiveURL != flow.url
+            },
+            onCopy: { id, option in
+              if let flow = request(id) { store.copy(option.text(for: flow)) }
             },
             onAnnotate: { annotationTarget = request($0) })
         }
