@@ -262,6 +262,49 @@ private struct SocketMessageDetail: View {
   }
 }
 
+/// Keep selection-driven focus and layout updates from scrolling a different row into view.
+private final class MessageClipView: NSClipView {
+  var readingY: CGFloat?
+
+  override func constrainBoundsRect(_ proposed: NSRect) -> NSRect {
+    var bounds = proposed
+    if let readingY { bounds.origin.y = readingY }
+    return super.constrainBoundsRect(bounds)
+  }
+}
+
+private final class MessageTableView: NSTableView {
+  private var clip: MessageClipView? { enclosingScrollView?.contentView as? MessageClipView }
+
+  override func mouseDown(with event: NSEvent) {
+    if row(at: convert(event.locationInWindow, from: nil)) >= 0 {
+      clip?.readingY = clip?.bounds.minY
+    }
+    super.mouseDown(with: event)
+  }
+
+  override func keyDown(with event: NSEvent) {
+    clip?.readingY = nil
+    super.keyDown(with: event)
+  }
+}
+
+private final class MessageScrollView: NSScrollView {
+  override func scrollWheel(with event: NSEvent) {
+    (contentView as? MessageClipView)?.readingY = nil
+    super.scrollWheel(with: event)
+  }
+}
+
+private final class MessageScroller: NSScroller {
+  override func mouseDown(with event: NSEvent) {
+    if let scroll = enclosingScrollView ?? superview as? NSScrollView {
+      (scroll.contentView as? MessageClipView)?.readingY = nil
+    }
+    super.mouseDown(with: event)
+  }
+}
+
 /// Native table scrolling follows messages without changing the inspector selection.
 private struct SocketMessageTable: NSViewRepresentable {
   let rows: [SocketMessageRow]
@@ -270,10 +313,12 @@ private struct SocketMessageTable: NSViewRepresentable {
 
   func makeCoordinator() -> Coordinator { Coordinator(self) }
   func makeNSView(context: Context) -> NSScrollView {
-    let scroll = NSScrollView()
+    let scroll = MessageScrollView()
+    scroll.contentView = MessageClipView()
+    scroll.verticalScroller = MessageScroller()
     scroll.hasVerticalScroller = true
     scroll.hasHorizontalScroller = true
-    let table = NSTableView()
+    let table = MessageTableView()
     table.delegate = context.coordinator
     table.dataSource = context.coordinator
     table.allowsEmptySelection = true
@@ -312,6 +357,7 @@ private struct SocketMessageTable: NSViewRepresentable {
         // Existing visible cells retain their selection and scroll position.
         table.noteNumberOfRowsChanged()
       } else {
+        (clip as? MessageClipView)?.readingY = nil
         table.reloadData()
         if !followLatest, let anchor, let index = rows.firstIndex(where: { $0.id == anchor }) {
           var bounds = clip.bounds
@@ -327,6 +373,7 @@ private struct SocketMessageTable: NSViewRepresentable {
       else { table.selectRowIndexes(IndexSet(integer: selection), byExtendingSelection: false) }
     }
     if followLatest && !rows.isEmpty && (justEnabled || previous.last?.id != rows.last?.id) {
+      (scroll.contentView as? MessageClipView)?.readingY = nil
       table.scrollRowToVisible(rows.count - 1)
     }
   }
@@ -372,7 +419,9 @@ private struct SocketMessageTable: NSViewRepresentable {
         name: NSScrollView.didLiveScrollNotification, object: scroll)
     }
     @objc private func startScroll(_ note: Notification) {
-      previousScrollY = (note.object as? NSScrollView)?.contentView.bounds.minY ?? 0
+      guard let scroll = note.object as? NSScrollView else { return }
+      (scroll.contentView as? MessageClipView)?.readingY = nil
+      previousScrollY = scroll.contentView.bounds.minY
     }
     @objc private func didScroll(_ note: Notification) {
       guard !updating, let scroll = note.object as? NSScrollView else { return }
