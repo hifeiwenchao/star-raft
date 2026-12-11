@@ -1,8 +1,10 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+PROJECT_ROOT="$PWD"
+source scripts/macos-target.sh
 ./scripts/build-app.sh
-dist="$PWD/dist"
+dist="$mac_dist"
 stage="$(mktemp -d "$dist/.star-raft-dmg.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 mkdir "$stage/image"

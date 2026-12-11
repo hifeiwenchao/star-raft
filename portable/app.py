@@ -1,0 +1,393 @@
+"""Star-Raft desktop client for Windows and Linux."""
+import json
+import shutil
+import sys
+import threading
+import tkinter as tk
+from datetime import datetime
+from tkinter import filedialog, messagebox, ttk
+from urllib.parse import urlsplit
+
+from portable.capture_model import CaptureModel, EventInbox
+from portable.runtime import CaptureRuntime
+
+
+def display_text(parent):
+    frame = ttk.Frame(parent)
+    view = tk.Text(frame, wrap="word", padx=10, pady=8, state="disabled", undo=False)
+    scroll = ttk.Scrollbar(frame, command=view.yview)
+    view.configure(yscrollcommand=scroll.set)
+    scroll.pack(side="right", fill="y")
+    view.pack(fill="both", expand=True)
+    return frame, view
+
+
+def replace_text(widget, value):
+    # Keep selection and scroll position on unrelated live updates.
+    if getattr(widget, "_shown", None) == value:
+        return
+    widget._shown = value
+    widget.configure(state="normal")
+    widget.delete("1.0", "end")
+    widget.insert("1.0", value)
+    widget.configure(state="disabled")
+
+
+def preview(value):
+    limit = 65536
+    return value if len(value) <= limit else value[:limit] + "\n…（预览已截断）"
+
+
+def show_side(flow, side):
+    if not flow:
+        return ""
+    headers = flow.get(side + "Headers") or []
+    header_text = "\n".join(f"{h['name']}: {h['value']}" for h in headers)
+    body = flow.get(side + "Body")
+    if body is None:
+        return preview(header_text) + "\n\n尚无正文"
+    text = body.get("text")
+    if text is None:
+        text = "二进制 · Base64\n" + preview(body.get("base64") or "")
+    notice = " · 仅保留部分内容" if body.get("truncated") else ""
+    return f"{preview(header_text)}\n\n正文 · {body.get('byteCount', 0)} B{notice}\n{preview(text)}"
+
+
+def url_parts(flow):
+    url = flow.get("mappedURL") or flow.get("url", "")
+    try:
+        parsed = urlsplit(url)
+        segments = [p for p in parsed.path.split("/", 24) if p]
+        return (parsed.netloc or flow.get("host") or "未知域名",
+                segments[:-1], (segments[-1] if segments else "/") + ("?" + parsed.query if parsed.query else ""))
+    except ValueError:
+        return flow.get("host") or "未知域名", [], url
+
+
+class Desktop:
+    def __init__(self, root, runtime_factory=CaptureRuntime):
+        self.root = root
+        root.title("星舟 · Star-Raft")
+        root.geometry("1080x690")
+        root.minsize(740, 440)
+        self.inbox = EventInbox()
+        self.runtime = runtime_factory(self.inbox.put)
+        self.model = CaptureModel()
+        self.nodes = {}
+        self.folders = {}
+        self.reverse_folders = {}
+        self.flow_paths = {}
+        self.message_items = {}
+        self.active_flow = None
+        self.port = tk.StringVar(value="8080")
+        self.lan = tk.BooleanVar(value=False)
+        self.search = tk.StringVar()
+        self.status = tk.StringVar(value="未启动")
+        self.indicator = tk.StringVar()
+        self.state = "stopped"
+        self.closing = False
+        self.lost = 0
+        self.rebuild_timer = None
+        self.build()
+        self.configure_state("stopped")
+        root.protocol("WM_DELETE_WINDOW", self.close)
+        root.after(40, self.poll)
+
+    def build(self):
+        bar = ttk.Frame(self.root, padding=(8, 6))
+        bar.pack(fill="x")
+        self.toggle = ttk.Button(bar, command=self.toggle_proxy)
+        self.toggle.pack(side="left")
+        ttk.Label(bar, text="端口").pack(side="left", padx=(12, 4))
+        self.port_entry = ttk.Entry(bar, width=7, textvariable=self.port)
+        self.port_entry.pack(side="left")
+        self.lan_check = ttk.Checkbutton(bar, text="允许局域网设备连接", variable=self.lan)
+        self.lan_check.pack(side="left", padx=8)
+        ttk.Button(bar, text="连接与证书", command=self.connection_help).pack(side="left")
+        ttk.Button(bar, text="清空请求", command=self.clear).pack(side="right")
+        footer = ttk.Frame(self.root, padding=(8, 4))
+        footer.pack(side="bottom", fill="x")
+        ttk.Label(footer, textvariable=self.indicator).pack(side="right")
+        ttk.Label(footer, textvariable=self.status).pack(side="left", fill="x", expand=True)
+
+        split = ttk.Panedwindow(self.root, orient="horizontal")
+        split.pack(fill="both", expand=True)
+        left = ttk.Frame(split, padding=4, width=330)
+        self.tabs = ttk.Notebook(split)
+        split.add(left, weight=1)
+        split.add(self.tabs, weight=3)
+        ttk.Label(left, text="搜索域名、URL、方法或状态码").pack(anchor="w")
+        ttk.Entry(left, textvariable=self.search).pack(fill="x", pady=(2, 5))
+        self.search.trace_add("write", self.queue_rebuild)
+        self.tree = ttk.Treeview(left, show="tree", selectmode="browse")
+        scroller = ttk.Scrollbar(left, command=self.tree.yview)
+        self.tree.configure(yscrollcommand=scroller.set)
+        scroller.pack(side="right", fill="y")
+        self.tree.pack(fill="both", expand=True)
+        self.tree.bind("<<TreeviewSelect>>", self.choose)
+        self.texts = {}
+        for name in ("概览", "请求", "响应"):
+            frame, self.texts[name] = display_text(self.tabs)
+            self.tabs.add(frame, text=name)
+        page = ttk.Frame(self.tabs)
+        self.tabs.add(page, text="消息")
+        ttk.Button(page, text="清空本连接消息", command=self.clear_messages).pack(anchor="e", padx=4)
+        panes = ttk.Panedwindow(page, orient="vertical")
+        panes.pack(fill="both", expand=True)
+        listing = ttk.Frame(panes)
+        self.socket_list = ttk.Treeview(listing, show="headings", columns=("direction", "time", "content"), selectmode="browse")
+        for key, heading, width in (("direction", "方向", 62), ("time", "时间", 95), ("content", "内容 / Topic", 320)):
+            self.socket_list.heading(key, text=heading)
+            self.socket_list.column(key, width=width, stretch=key == "content")
+        scroll = ttk.Scrollbar(listing, command=self.socket_list.yview)
+        self.socket_list.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        self.socket_list.pack(fill="both", expand=True)
+        self.socket_list.bind("<<TreeviewSelect>>", self.show_message)
+        frame, self.message_text = display_text(panes)
+        panes.add(listing, weight=2)
+        panes.add(frame, weight=1)
+        self.refresh()
+
+    def configure_state(self, state):
+        self.state = state
+        busy = state in ("starting", "running", "stopping")
+        self.port_entry.configure(state="disabled" if busy else "normal")
+        self.lan_check.configure(state="disabled" if busy else "normal")
+        self.toggle.configure(text="停止抓包" if busy else "开始抓包",
+                              state="disabled" if state in ("starting", "stopping") else "normal")
+
+    def toggle_proxy(self):
+        if self.state == "running":
+            self.configure_state("stopping")
+            threading.Thread(target=self.runtime.stop, daemon=True).start()
+            return
+        try:
+            self.runtime.start("0.0.0.0" if self.lan.get() else "127.0.0.1", int(self.port.get()))
+            self.configure_state("starting")
+        except (ValueError, RuntimeError, OSError) as error:
+            self.configure_state("failed")
+            self.status.set(str(error))
+
+    def poll(self):
+        if self.closing:
+            return
+        events, lost = self.inbox.drain()
+        self.lost += lost
+        changed = {}
+        for event, size in events:
+            if event["type"] == "runtimeState":
+                self.configure_state(event["state"])
+                self.status.set(event.get("message") or {"running": "抓包中", "starting": "正在启动",
+                                "stopped": "已停止", "failed": "启动失败"}.get(self.state, self.state))
+            elif event["type"] in ("captureWarning", "debugWarning", "connectionDiagnostic"):
+                self.status.set((event.get("message") or "")[:180])
+            else:
+                key, evicted = self.model.apply(event, size)
+                if key:
+                    changed[key] = None
+                for old in evicted:
+                    self.remove(old)
+                    if self.active_flow == old:
+                        self.active_flow = None
+                        self.refresh()
+        for key in changed:
+            if key in self.model.flows:
+                self.upsert(key)
+        if self.active_flow in changed:
+            self.refresh()
+        if changed or lost:
+            self.count()
+        self.root.after(40, self.poll)
+
+    def count(self):
+        self.indicator.set(f"{len(self.nodes)} / {len(self.model.flows)} 条请求" +
+                           (f" · 界面过载，已略过 {self.lost} 个事件" if self.lost else ""))
+
+    def queue_rebuild(self, *_):
+        if self.rebuild_timer:
+            self.root.after_cancel(self.rebuild_timer)
+        self.rebuild_timer = self.root.after(150, self.rebuild)
+
+    def rebuild(self):
+        self.rebuild_timer = None
+        for key in self.model.flows:
+            self.upsert(key)
+        self.count()
+
+    def remove(self, key):
+        leaf = self.nodes.pop(key, None)
+        if not leaf:
+            return
+        self.flow_paths.pop(key, None)
+        parent = self.tree.parent(leaf)
+        self.tree.delete(leaf)
+        while parent and not self.tree.get_children(parent):
+            folder = parent
+            parent = self.tree.parent(folder)
+            self.folders.pop(self.reverse_folders.pop(folder), None)
+            self.tree.delete(folder)
+
+    def upsert(self, key):
+        flow = self.model.flows[key]
+        q = self.search.get().strip().casefold()
+        if q and not any(q in str(flow.get(k) or "").casefold() for k in ("url", "mappedURL", "method", "statusCode")):
+            self.remove(key)
+            return
+        host, dirs, label = url_parts(flow)
+        path = (host, *dirs)
+        if key in self.nodes and self.flow_paths[key] != path:
+            self.remove(key)
+        text = ("⚠ " if flow.get("error") else "") + label[:160]
+        if key in self.nodes:
+            self.tree.item(self.nodes[key], text=text)
+            if q:
+                parent = self.tree.parent(self.nodes[key])
+                while parent:
+                    self.tree.item(parent, open=True)
+                    parent = self.tree.parent(parent)
+            return
+        parent = ""
+        for depth, part in enumerate(path, 1):
+            folder = path[:depth]
+            if folder not in self.folders:
+                item = self.tree.insert(parent, "end", text=part[:160], open=bool(q))
+                self.folders[folder] = item
+                self.reverse_folders[item] = folder
+            parent = self.folders[folder]
+            if q:
+                self.tree.item(parent, open=True)
+        self.nodes[key] = self.tree.insert(parent, "end", text=text, values=(key,))
+        self.flow_paths[key] = path
+
+    def choose(self, *_):
+        selected = self.tree.selection()
+        row = self.tree.item(selected[0], "values") if selected else ()
+        self.active_flow = row[0] if row else None
+        self.refresh()
+
+    def refresh(self):
+        key = self.active_flow
+        flow = self.model.flows.get(key, {})
+        fields = (("URL", "url"), ("转发至", "mappedURL"), ("方法", "method"), ("HTTP", "httpVersion"),
+                  ("状态码", "statusCode"), ("状态", "reason"), ("错误", "error"))
+        overview = "\n\n".join(f"{label}   {preview(str(flow[k]))}" for label, k in fields if flow.get(k))
+        if flow.get("webSocket"):
+            overview += "\n\nWebSocket   " + str(flow["webSocket"].get("state", ""))
+        replace_text(self.texts["概览"], overview or "选择左侧请求查看详情")
+        replace_text(self.texts["请求"], show_side(flow, "request"))
+        replace_text(self.texts["响应"], show_side(flow, "response"))
+        messages = self.model.messages.get(key, ())
+        current = {msg["id"]: msg for msg, _ in messages}
+        for mid in self.message_items.keys() - current.keys():
+            self.socket_list.delete(mid)
+        for mid, msg in current.items():
+            if mid in self.message_items:
+                continue
+            packets = msg.get("mqtt") or []
+            summary = ", ".join(f"{p.get('packetType', '')} {p.get('topic', '')}".strip() for p in packets)
+            summary = summary or msg.get("text") or f"二进制 · {msg.get('byteCount', 0)} B"
+            time = datetime.fromtimestamp(msg["timestamp"]).strftime("%H:%M:%S")
+            self.socket_list.insert("", "end", iid=mid, values=("↑ 发送" if msg.get("fromClient") else "↓ 接收",
+                                                                time, summary[:160]))
+        self.message_items = current
+        self.show_message()
+
+    def show_message(self, *_):
+        selection = self.socket_list.selection()
+        msg = self.message_items.get(selection[0]) if selection else None
+        text = ""
+        if msg:
+            text = (json.dumps(msg["mqtt"], ensure_ascii=False, indent=2) if msg.get("mqtt")
+                    else msg.get("text") or msg.get("base64") or "")
+        replace_text(self.message_text, preview(text))
+
+    def clear_messages(self):
+        self.inbox.clear_messages(self.active_flow)
+        self.model.clear_messages(self.active_flow)
+        self.refresh()
+
+    def clear(self):
+        self.inbox.clear()
+        self.model.clear()
+        for key in list(self.nodes):
+            self.remove(key)
+        self.active_flow = None
+        self.lost = 0
+        self.refresh()
+        self.count()
+
+    def connection_help(self):
+        panel = tk.Toplevel(self.root)
+        panel.title("连接与证书")
+        f = ttk.Frame(panel, padding=16)
+        f.pack(fill="both", expand=True)
+        port = self.port.get()
+        text = (f"本机应用：将 HTTP 和 HTTPS 代理指向 127.0.0.1:{port}。\n\n"
+                f"其他设备：停止抓包，勾选「允许局域网设备连接」后重新开始。\n"
+                f"在设备上把 Wi-Fi 的 HTTP 代理设为这台电脑的局域网 IP，端口 {port}。\n\n"
+                "查看 HTTPS：在已设置代理的设备上打开 http://mitm.it，\n"
+                "按页面说明安装并信任 CA，或导出下方的 CA 公钥证书。")
+        ttk.Label(f, text=text, justify="left").pack(anchor="w")
+        ttk.Button(f, text="导出 CA 证书…", command=lambda: self.export_ca(panel)).pack(anchor="w", pady=(12, 0))
+
+    def export_ca(self, panel):
+        source = self.runtime.certificate_path
+        if not source.is_file():
+            messagebox.showinfo("CA 证书", "请先启动一次抓包以生成证书。", parent=panel)
+            return
+        target = filedialog.asksaveasfilename(parent=panel, initialfile=source.name,
+                                              defaultextension=source.suffix)
+        if target:
+            try:
+                shutil.copyfile(source, target)
+            except OSError as error:
+                messagebox.showerror("导出失败", str(error), parent=panel)
+
+    def close(self):
+        self.closing = True
+        self.root.withdraw()
+        try:
+            self.runtime.stop()
+        finally:
+            self.root.destroy()
+
+
+def main():
+    if sys.argv[1:] == ["--smoke-test"]:
+        from portable.smoke import run
+        run()
+        return
+
+    root = tk.Tk()
+    app = Desktop(root)
+    if sys.argv[1:] == ["--ui-smoke-test"]:
+        try:
+            root.update_idletasks()
+            flow = {"id": "smoke", "url": "https://example.test/v1/items", "method": "GET",
+                    "responseBody": {"text": "ready", "byteCount": 5}}
+            app.inbox.put({"type": "request", "flow": flow})
+            app.poll()
+            app.tree.selection_set(app.nodes["smoke"])
+            root.update()
+            if "ready" not in app.texts["响应"].get("1.0", "end"):
+                raise RuntimeError("响应未出现在界面中")
+            app.inbox.put({"type": "webSocketMessage", "flowID": "smoke", "socketMessage": {
+                "id": "message-1", "timestamp": 1, "mqtt": [{"packetType": "PUBLISH", "topic": "sample"}]}})
+            app.poll()
+            app.socket_list.selection_set("message-1")
+            root.update()
+            if "PUBLISH" not in app.message_text.get("1.0", "end"):
+                raise RuntimeError("无法查看 MQTT 消息")
+            app.clear_messages()
+            if app.socket_list.get_children() or "smoke" not in app.model.flows:
+                raise RuntimeError("清空消息未保留当前请求")
+        finally:
+            app.close()
+        return
+    app.toggle_proxy()
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()

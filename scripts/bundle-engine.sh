@@ -13,10 +13,15 @@ fi
 
 project_root="$(cd "$(dirname "$0")/.." && pwd)"
 version=12.3.1
-archive="mitmproxy-$version-macos-arm64.tar.gz"
+PROJECT_ROOT="$project_root"
+source "$project_root/scripts/macos-target.sh"
+archive="mitmproxy-$version-macos-$STAR_RAFT_ARCH.tar.gz"
 # Verified against Homebrew/homebrew-cask at 00a6bd78687c941fa426e329224d802fd35f805e,
 # Casks/m/mitmproxy.rb. Pin the exact official distribution used by the release.
 digest=9b7f7a8e3fd1b1544089c937c579ef1f0f503f0ea598c25bda9eab077c735b93
+if [[ "$STAR_RAFT_ARCH" == x86_64 ]]; then
+  digest=f4cf5e563e7068af297a27be97686f58917760d3c0dcc6a997ca83f6f5ffb3db
+fi
 cache="$project_root/.build/engine-cache"
 mkdir -p "$cache" "$(dirname "$destination")"
 scratch="$(mktemp -d "$(dirname "$destination")/.engine.XXXXXX")"
@@ -44,6 +49,6 @@ fi
 /usr/bin/tar -xzf "$cache/$archive" -C "$scratch" mitmproxy.app
 engine="$scratch/mitmproxy.app/Contents/MacOS/mitmdump"
 [[ -x "$engine" ]] || { echo "引擎归档缺少 mitmdump" >&2; exit 1; }
-/usr/bin/lipo "$engine" -verify_arch arm64
+/usr/bin/lipo "$engine" -verify_arch "$STAR_RAFT_ARCH"
 /usr/bin/codesign --verify --deep --strict "$scratch/mitmproxy.app"
 mv "$scratch/mitmproxy.app" "$destination"

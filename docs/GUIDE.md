@@ -81,7 +81,7 @@
 
 ## 开发与构建
 
-要求：Apple Silicon Mac、macOS 14+、Xcode/Swift 5.9+、Conda。当前构建针对本机 arm64。
+macOS 原生版要求：Apple Silicon 或 Intel Mac、macOS 14+、Xcode/Swift 5.9+、Conda。构建默认使用本机架构，跨架构构建见 README。
 
 ```sh
 # 在项目根目录执行

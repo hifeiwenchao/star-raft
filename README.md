@@ -1,8 +1,19 @@
 # 星舟 · Star-Raft
 
-macOS 原生网络抓包工具，基于 SwiftUI 和 mitmproxy，支持手机与本机的 HTTP/HTTPS、WebSocket 及 MQTT over WebSocket 调试。
+星舟是桌面网络抓包工具，可查看手机和本机的 HTTP/HTTPS、WebSocket 及 MQTT over WebSocket 流量。
 
-## 主要功能
+## 桌面版本
+
+| 平台 | 安装与启动 |
+| --- | --- |
+| macOS 14+，Apple Silicon | 打开 Apple Silicon 版 DMG，将星舟拖入「应用程序」。 |
+| macOS 14+，Intel | 打开 x86_64 版 DMG，安装步骤与 Apple Silicon 相同。 |
+| Windows x64 | 解压 StarRaft-windows-x64.zip，运行 StarRaft.exe。 |
+| Linux x86_64 | 解压 StarRaft-linux-x64.tar.gz，在图形桌面运行 StarRaft/StarRaft。构建基线为 Ubuntu 22.04。 |
+
+Windows 和 Linux 版提供请求树、搜索、请求与响应查看、WebSocket/MQTT 消息查看及清空、CA 证书导出。启动后可将浏览器或系统 HTTP/HTTPS 代理手动设为界面显示的本机端口。手机接入时启用「允许局域网设备连接」。两个平台的构建包可在 GitHub Actions 的桌面构建任务中获取。
+
+## macOS 原生版主要功能
 
 - 域名 / URL 树形浏览，收藏与备注、跨请求正文搜索、请求对比及慢请求统计。
 - WebSocket 连接诊断、双向消息查看、客户端消息编辑重发与 MQTT over WebSocket 解析。
@@ -10,9 +21,9 @@ macOS 原生网络抓包工具，基于 SwiftUI 和 mitmproxy，支持手机与�
 - 按域名或接口配置 Python / JavaScript 解密脚本，在响应详情中切换原文与明文。
 - 复制 cURL、保存正文、导出 HAR，以及保存 / 打开 `.starraft` 会话。
 
-## 快速开始
+## macOS 快速开始
 
-当前支持 **Apple Silicon Mac、macOS 14+**。安装包内置抓包引擎及运行环境。打开 `星舟.dmg`，将「星舟」拖入「应用程序」即可。
+在「关于本机」查看芯片类型，选择对应的安装镜像。安装包内置抓包引擎及运行环境。打开 `星舟.dmg`，将「星舟」拖入「应用程序」即可。
 
 从「应用程序」打开星舟后自动开始抓包，在 **连接与证书** 中选择设备：
 
@@ -23,7 +34,9 @@ macOS 原生网络抓包工具，基于 SwiftUI 和 mitmproxy，支持手机与�
 
 ## 开发与构建
 
-需要 Xcode / Swift 5.9+ 和 Conda。在项目根目录执行：
+Windows 和 Linux 可用带 Tk 的 Python 3.12 环境安装 mitmproxy 12.3.1 后执行 `python -m portable.app`。在目标系统运行 `python scripts/build-portable.py` 可构建独立分发包，需要 PyInstaller 6.16.0，Linux 无图形环境时还需要 Xvfb 和 xauth。
+
+macOS 原生版需要 Xcode / Swift 5.9+ 和 Conda。在项目根目录执行：
 
 ```sh
 conda env create --name star-raft -f environment.yml
@@ -42,7 +55,7 @@ conda run --name star-raft python -m unittest discover -s engine -p 'test_*.py' 
 open dist/星舟.app
 ```
 
-运行 `./scripts/build-dmg.sh` 生成可分享的 `dist/星舟.dmg`。构建时会下载并校验固定版本的官方引擎。默认使用本机临时签名；公开分发时，用 `STAR_RAFT_SIGN_IDENTITY` 指定 Developer ID Application 身份，并用 `STAR_RAFT_NOTARY_PROFILE` 指定公证钥匙串配置。
+运行 `./scripts/build-dmg.sh` 生成可分享的 `dist/星舟.dmg`。在 Intel Mac 上同一脚本生成 `dist/x86_64/星舟.dmg`。在 Apple Silicon 上交叉构建时，设置 `STAR_RAFT_ARCH=x86_64` 和 `STAR_RAFT_PYTHON_PREFIX` 指向含 PyInstaller 和 PyCryptodome 的 Intel Conda 环境，并使用 Rosetta 执行验证。构建时会下载并校验固定版本的官方引擎。默认使用本机临时签名；公开分发时，用 `STAR_RAFT_SIGN_IDENTITY` 指定 Developer ID Application 身份，并用 `STAR_RAFT_NOTARY_PROFILE` 指定公证钥匙串配置。
 
 ## 使用边界与文档
 

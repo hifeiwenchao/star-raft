@@ -2,8 +2,9 @@
 set -euo pipefail
 PROJECT_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$PROJECT_ROOT"
-swift build -c release --arch arm64 --product StarRaft
-DIST="$PROJECT_ROOT/dist"
+source scripts/macos-target.sh
+swift build -c release --arch "$STAR_RAFT_ARCH" --product StarRaft
+DIST="$mac_dist"
 mkdir -p "$DIST"
 STAGE="$(mktemp -d "$DIST/.star-raft-build.XXXXXX")"
 APP="$DIST/星舟.app"
@@ -12,13 +13,15 @@ PREVIOUS="$DIST/.star-raft-previous.app"
 # This trap only owns the fresh staging directory, never the published app.
 trap 'if [ -n "${STAGE:-}" ]; then /bin/rm -r "$STAGE"; fi' EXIT
 mkdir -p "$STAGED_APP/Contents/MacOS" "$STAGED_APP/Contents/Resources/engine"
-cp "$(swift build -c release --arch arm64 --show-bin-path)/StarRaft" "$STAGED_APP/Contents/MacOS/StarRaft"
+cp "$(swift build -c release --arch "$STAR_RAFT_ARCH" --show-bin-path)/StarRaft" "$STAGED_APP/Contents/MacOS/StarRaft"
 cp engine/capture_addon.py "$STAGED_APP/Contents/Resources/engine/capture_addon.py"
-swift build -c release --arch arm64 --product StarRaftJS
-cp "$(swift build -c release --arch arm64 --show-bin-path)/StarRaftJS" "$STAGED_APP/Contents/MacOS/star-raft-js"
+swift build -c release --arch "$STAR_RAFT_ARCH" --product StarRaftJS
+cp "$(swift build -c release --arch "$STAR_RAFT_ARCH" --show-bin-path)/StarRaftJS" "$STAGED_APP/Contents/MacOS/star-raft-js"
 cp Sources/StarRaftJS/Resources/crypto-js.js "$STAGED_APP/Contents/Resources/engine/"
 if [[ -n "${STAR_RAFT_SIGN_IDENTITY:-}" ]]; then
   codesign --force --options runtime --timestamp --sign "$STAR_RAFT_SIGN_IDENTITY" "$STAGED_APP/Contents/MacOS/star-raft-js"
+else
+  codesign --force --sign - "$STAGED_APP/Contents/MacOS/star-raft-js"
 fi
 cp packaging/Info.plist "$STAGED_APP/Contents/Info.plist"
 if [ -f packaging/AppIcon.icns ]; then cp packaging/AppIcon.icns "$STAGED_APP/Contents/Resources/AppIcon.icns"; fi
@@ -31,6 +34,10 @@ if [[ -n "${STAR_RAFT_SIGN_IDENTITY:-}" ]]; then
 else
   codesign --force --sign - "$STAGED_APP"
 fi
+for binary in "$STAGED_APP/Contents/MacOS/"{StarRaft,star-raft-js} \
+  "$STAGED_APP/Contents/Helpers/ResponseDecryptPython.app/Contents/MacOS/ResponseDecryptPython"; do
+  /usr/bin/lipo "$binary" -verify_arch "$STAR_RAFT_ARCH"
+done
 codesign --verify --deep --strict "$STAGED_APP"
 ./scripts/test-js-decrypt.sh "$STAGED_APP/Contents/MacOS/star-raft-js"
 ./scripts/test-bundled-engine.sh "$STAGED_APP"
