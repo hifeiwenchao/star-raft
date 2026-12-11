@@ -567,6 +567,12 @@ final class AppStore: ObservableObject {
     sessionFileURL = nil
   }
 
+  func clearSocketMessages(for id: String) {
+    guard !isPreparingToQuit, !isSessionBusy, flowStore.clearSocketMessages(for: id) else { return }
+    sessionRevision &+= 1
+    flows = flowStore.flows
+  }
+
   func setAnnotation(_ annotation: CaptureAnnotation, for id: String) {
     guard !isPreparingToQuit, !isSessionBusy, flowStore.annotate(id, with: annotation) else { return }
     sessionRevision &+= 1

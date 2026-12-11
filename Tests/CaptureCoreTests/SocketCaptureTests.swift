@@ -87,6 +87,32 @@ final class SocketCaptureTests: XCTestCase {
     XCTAssertEqual(bounded.flows[0].socketDroppedMessages, 1)
     XCTAssertLessThanOrEqual(bounded.retainedSocketBytes, 10)
   }
+  func testClearSocketMessagesPreservesConnectionAndReclaimsItsBudget() {
+    let previous = message("old"), other = message("two"), next = message("new")
+    let store = FlowStore(maxSocketBytesPerFlow: next.retainedBytes,
+      maxRetainedSocketBytes: other.retainedBytes + next.retainedBytes)
+    var stale = CaptureFlow.fixture(id: "first", statusCode: 101)
+    stale.webSocket = .init(state: "open", subprotocol: "mqtt")
+    stale.socketMessages = [previous]
+    stale.socketDroppedMessages = 3
+    store.apply(.init(type: "request", flow: stale))
+    var second = CaptureFlow.fixture(id: "second")
+    second.socketMessages = [other]
+    store.apply(.init(type: "request", flow: second))
+
+    XCTAssertTrue(store.clearSocketMessages(for: "first"))
+    XCTAssertFalse(store.clearSocketMessages(for: "first"))
+    XCTAssertFalse(store.clearSocketMessages(for: "missing"))
+    store.apply(.init(type: "update", flow: stale))
+    XCTAssertEqual(store.flows[0].webSocket, stale.webSocket)
+    XCTAssertEqual(store.flows[0].socketMessages, [])
+    XCTAssertEqual(store.flows[0].socketDroppedMessages, 0)
+    XCTAssertEqual(store.retainedSocketBytes, other.retainedBytes)
+    store.apply(.init(type: "webSocketMessage", flowID: "first", socketMessage: next))
+    XCTAssertEqual(store.flows[0].socketMessages, [next])
+    XCTAssertEqual(store.flows[1], second)
+    XCTAssertEqual(store.retainedSocketBytes, other.retainedBytes + next.retainedBytes)
+  }
   func testSessionAndNavigationPreserveMetadataWithoutRetainingMessages() throws {
     var flow = CaptureFlow.fixture(id: "ws", statusCode: 101)
     flow.webSocket = WebSocketInfo(state: "open")

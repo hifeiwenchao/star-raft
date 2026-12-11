@@ -59,6 +59,17 @@ public final class FlowStore {
   }
 
   @discardableResult
+  public func clearSocketMessages(for id: String) -> Bool {
+    guard let index = index(of: id), flows[index].socketMessages?.isEmpty == false
+      || (flows[index].socketDroppedMessages ?? 0) > 0 else { return false }
+    retainedSocketBytes -= socketBytesByFlow.removeValue(forKey: id) ?? 0
+    // Keep explicit empty values so an incoming flow snapshot cannot restore old history.
+    flows[index].socketMessages = []
+    flows[index].socketDroppedMessages = 0
+    return true
+  }
+
+  @discardableResult
   public func annotate(_ id: String, with annotation: CaptureAnnotation) -> Bool {
     guard let index = index(of: id),
       annotation.note.utf8.count <= CaptureAnnotation.maximumNoteBytes else { return false }

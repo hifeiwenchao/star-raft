@@ -71,6 +71,16 @@ struct SocketMessagesView: View {
         if reading.isPaused { Text("显示已暂停，抓包继续").foregroundStyle(.orange) }
         Spacer(minLength: 0)
         Text("\(rows.count) 条匹配").foregroundStyle(.secondary)
+        Button("清空消息") {
+          store.clearSocketMessages(for: flow.id)
+          if reading.isPaused { reading.pause(messages: []) }
+          selectedID = nil
+          rows = []
+          filteredMessages = []
+          preparedKey = nil
+        }
+        .disabled(store.isSessionBusy || (messages.isEmpty && (flow.socketMessages ?? []).isEmpty && (flow.socketDroppedMessages ?? 0) == 0))
+        .help("清空当前连接的全部消息，包括筛选隐藏的消息")
         Button("编辑并重发…") { resend = selected }
           .disabled(store.state != .running || flow.webSocket?.state != "open" ||
             selected?.fromClient != true || selected?.truncated != false)
