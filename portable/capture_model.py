@@ -58,6 +58,13 @@ class EventInbox:
             lost, self.dropped = self.dropped, 0
             return batch, lost
 
+    def keep_favorites(self):
+        for key in list(self.flows):
+            if key not in self.favorites:
+                del self.flows[key]
+                self.bytes -= self.sizes.pop(key)
+                self.clear_messages(key)
+
     def clear_messages(self, key):
         with self.lock:
             keep = deque()
@@ -75,8 +82,10 @@ class EventInbox:
 
 
 class CaptureModel:
-    def __init__(self, max_flows=2000, budget=64 * 1024 * 1024):
+    def __init__(self, max_flows=2000, budget=64 * 1024 * 1024, max_messages=500, per_flow=4 * 1024 * 1024):
         self.max_flows = max_flows
+        self.max_messages = max_messages
+        self.per_flow = per_flow
         self.budget = budget
         self.clear()
 
@@ -86,6 +95,15 @@ class CaptureModel:
         self.sizes = {}
         self.message_sizes = {}
         self.bytes = 0
+        self.lost_connections = self.evictions = self.dropped = 0
+        self.favorites = set()
+
+    def keep_favorites(self):
+        for key in list(self.flows):
+            if key not in self.favorites:
+                del self.flows[key]
+                self.bytes -= self.sizes.pop(key)
+                self.clear_messages(key)
 
     def clear_messages(self, key):
         self.bytes -= self.message_sizes.pop(key, 0)
@@ -104,7 +122,8 @@ class CaptureModel:
             queue.append((message, size))
             total = self.message_sizes.get(key, 0) + size
             self.bytes += size
-            while queue and (len(queue) > 500 or total > 4 * 1024 * 1024):
+            while queue and (len(queue) > self.max_messages or total > self.per_flow):
+                self.dropped += 1
                 _, removed = queue.popleft()
                 total -= removed
                 self.bytes -= removed
@@ -122,7 +141,16 @@ class CaptureModel:
         else:
             return None, evicted
         while self.flows and (len(self.flows) > self.max_flows or self.bytes > self.budget):
-            oldest, _ = self.flows.popitem(last=False)
+            def live(k):
+                return (self.flows[k].get('webSocket') or {}).get('state') == 'open'
+
+            oldest = next((k for k in self.flows if k not in self.favorites and not live(k)), None)
+            if oldest is None:
+                oldest = next((k for k in self.flows if not live(k)), next(iter(self.flows)))
+            self.lost_connections += int(live(oldest))
+            self.evictions += 1
+            self.favorites.discard(oldest)
+            del self.flows[oldest]
             self.bytes -= self.sizes.pop(oldest)
             self.clear_messages(oldest)
             evicted.append(oldest)

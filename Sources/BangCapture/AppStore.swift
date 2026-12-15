@@ -105,7 +105,36 @@ final class AppStore: ObservableObject {
   private var localCaptureRequested = false
   private var isPreparingToQuit = false
 
-  private let flowStore = FlowStore()
+  @Published var showLimits = false
+  private(set) var limits = Retention()
+  private var flowStore = FlowStore()
+  var configuredLimits: Retention { Retention.load(preferences) }
+  var usage: String {
+    let live = flows.lazy.filter { $0.webSocket?.state == "open" }.count
+    return "请求 \(flows.count)/\(limits.rows) · 正文 \(flowStore.retainedBodyBytes >> 20)/\(limits.body) MiB · WS \(live) · 消息 \(flowStore.retainedSocketBytes >> 20)/\(limits.total) MiB · 淘汰 \(flowStore.evictions) 请求 / \(flowStore.droppedMessages) 消息"
+  }
+  func configure(_ value: Retention) {
+    preferences.set([value.rows, value.body, value.count, value.perFlow, value.total], forKey: "captureLimits")
+    if flowStore.flows.isEmpty { limits = value; flowStore = value.store; objectWillChange.send() }
+  }
+  func toggleFavorite() {
+    guard let flow = selectedFlow else { return }
+    var mark = flow.annotation ?? CaptureAnnotation()
+    mark.isFavorite.toggle()
+    setAnnotation(mark, for: flow.id)
+  }
+  func keepFavorites() {
+    guard !isPreparingToQuit, !isSessionBusy else { return }
+    let saved = flowStore.flows.filter { $0.annotation?.isFavorite == true }
+    guard !saved.isEmpty else { return }
+    flowStore.clear()
+    saved.forEach { flowStore.apply(.init(type: "request", flow: $0)) }
+    sessionRevision &+= 1
+    flows = flowStore.flows
+    if selectedFlow == nil { selectedID = nil }
+    captureLossMessage = nil
+    scheduleRecoverySnapshot()
+  }
   @Published private(set) var recentHandshakeErrors: [String] = []
   private let engine = CaptureEngine()
 
@@ -126,6 +155,8 @@ final class AppStore: ObservableObject {
   init(preferences: UserDefaults = .standard,
        certificateDirectory: URL = URL.applicationSupportDirectory.appending(path: "StarRaft", directoryHint: .isDirectory)) {
     self.preferences = preferences
+    limits = Retention.load(preferences)
+    flowStore = limits.store
     self.certificateDirectory = certificateDirectory
     port = preferences.object(forKey: "proxyPort") as? Int ?? 8080
     enginePath = preferences.string(forKey: "enginePath") ?? ""
@@ -557,7 +588,8 @@ final class AppStore: ObservableObject {
   private func resetSession() {
     if ownsCheckpoint || recoveryTask != nil { clearRecoverySnapshot() }
     recentHandshakeErrors = []
-    flowStore.clear()
+    limits = configuredLimits
+    flowStore = limits.store
     flows = []
     selectedID = nil
     dirty = false
@@ -642,6 +674,15 @@ final class AppStore: ObservableObject {
   }
 
   private func installSession(_ restored: [CaptureFlow]) {
+    // A smaller local preference must never silently trim an imported document.
+    limits.rows = max(limits.rows, restored.count)
+    limits.count = max(limits.count, restored.map { $0.socketMessages?.count ?? 0 }.max() ?? 0)
+    let sizes = restored.map { ($0.socketMessages ?? []).reduce(0) { $0 + $1.retainedBytes } }
+    func mib(_ bytes: Int) -> Int { (bytes + 1048575) >> 20 }
+    limits.perFlow = max(limits.perFlow, mib(sizes.max() ?? 0))
+    limits.total = max(limits.total, mib(sizes.reduce(0, +)))
+    limits.body = max(limits.body, mib(restored.reduce(0) { $0 + ($1.requestBody?.retainedBytes ?? 0) + ($1.responseBody?.retainedBytes ?? 0) }))
+    flowStore = limits.store
     restored.forEach { flowStore.apply(.init(type: "request", flow: $0)) }
     flowStore.finishOpenSockets(reason: "会话快照（非实时连接）")
     flows = flowStore.flows
@@ -844,7 +885,7 @@ final class AppStore: ObservableObject {
           self.rememberSession(url)
           self.search = ""; self.methodFilter = ""; self.statusFilter = ""; self.hostFilter = ""; self.protocolFilter = ""
           self.annotationFilter = .all
-          self.notice = "已打开 \(restored.count) 条记录，正文保留预算仍为 64 MiB。"
+          self.notice = "已打开 \(restored.count) 条记录，正文保留预算为 \(self.limits.body) MiB。"
         case .failure(let error): self.notice = "打开会话失败：\(error.localizedDescription)"
         }
       }
@@ -871,6 +912,7 @@ final class AppStore: ObservableObject {
     guard !isPreparingToQuit, !isExportingSocketMessages else { return }
     isExportingSocketMessages = true
     let panel = NSSavePanel()
+    let capacity = limits
     panel.title = "导出长连接消息"
     panel.nameFieldStringValue = "socket-messages.json"
     panel.allowedContentTypes = [.json]
@@ -880,7 +922,7 @@ final class AppStore: ObservableObject {
       guard response == .OK, let url = panel.url else { self.isExportingSocketMessages = false; return }
       let worker = Task.detached(priority: .utility) {
         try Task.checkCancellation()
-        let data = try SocketMessagesExport.encode(flow: flow, messages: messages)
+        let data = try SocketMessagesExport.encode(flow: flow, messages: messages, count: capacity.count, perFlow: capacity.perFlow, total: capacity.total)
         try Task.checkCancellation()
         try data.write(to: url, options: .atomic)
       }

@@ -7,11 +7,18 @@ public struct MQTTComparison: Sendable {
 
   /// The input is a snapshot of one connection, in capture order (including coalesced packets).
   public static func compare(messages: [SocketMessage], messageID: String, packetIndex: Int,
-    businessIDPath: String = "", ignoring keys: Set<String> = []) async throws -> Self {
+    businessIDPath: String = "", ignoring keys: Set<String> = [],
+    baseline: SocketMessage? = nil, baselineIndex: Int = 0) async throws -> Self {
     guard let selected = messages.lastIndex(where: { $0.id == messageID }),
       let packets = messages[selected].mqtt, packets.indices.contains(packetIndex),
       let topic = comparableTopic(packets[packetIndex]) else { throw Failure.invalidPublish }
     let current = packets[packetIndex]
+    if let baseline {
+      guard let options = baseline.mqtt, options.indices.contains(baselineIndex), comparableTopic(options[baselineIndex]) != nil,
+        baseline.id != messageID || baselineIndex != packetIndex else { throw Failure.invalidPublish }
+      return Self(previousMessage: baseline, previousPacketIndex: baselineIndex,
+        comparison: CaptureComparison.comparePayloads(body(options[baselineIndex]), body(current), ignoring: keys))
+    }
     let path = businessIDPath.trimmingCharacters(in: .whitespacesAndNewlines)
     let components = path.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
     let id = path.isEmpty ? nil : businessID(current, at: components)

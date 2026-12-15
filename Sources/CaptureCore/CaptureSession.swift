@@ -31,7 +31,7 @@ public enum CaptureSessionCodec {
     value.isFinite && abs(value) < 253_402_300_800
   }
   private static func validate(_ flows: [CaptureFlow]) throws {
-    guard flows.count <= 2000 else { throw SessionError(message: "会话最多包含 2,000 条记录。") }
+    guard flows.count <= 10000 else { throw SessionError(message: "会话最多包含 10,000 条记录。") }
     var ids = Set<String>()
     var socketBytes = 0
     for flow in flows {
@@ -50,7 +50,7 @@ public enum CaptureSessionCodec {
         }
       }
       guard (flow.socketDroppedMessages ?? 0) >= 0,
-        (flow.socketMessages?.count ?? 0) <= 500 else { throw SessionError(message: "会话包含无效的 WebSocket 消息数量。") }
+        (flow.socketMessages?.count ?? 0) <= 5000 else { throw SessionError(message: "会话包含无效的 WebSocket 消息数量。") }
       if let socket = flow.webSocket {
         guard ["open", "closed"].contains(socket.state), socket.endedAt.map(validTime) ?? true,
           socket.closeCode.map({ (0...65535).contains($0) }) ?? true,
@@ -83,7 +83,7 @@ public enum CaptureSessionCodec {
         flowSocketBytes += message.retainedBytes
       }
       socketBytes += flowSocketBytes
-      guard flowSocketBytes <= 4 * 1024 * 1024, socketBytes <= 8 * 1024 * 1024 else {
+      guard flowSocketBytes <= 16 * 1024 * 1024, socketBytes <= 64 * 1024 * 1024 else {
         throw SessionError(message: "会话 WebSocket 消息超出保留预算。")
       }
     }

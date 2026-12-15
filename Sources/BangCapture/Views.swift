@@ -20,6 +20,8 @@ struct ContentView: View {
     NavigationSplitView {
       VStack(spacing: 0) {
         RequestFiltersView()
+        Button(store.usage) { store.showLimits = true }.buttonStyle(.plain).font(.caption2)
+          .foregroundStyle(.secondary).padding(.horizontal, 8).padding(.bottom, 5).help(store.usage)
         Divider()
         Group {
         if store.flows.isEmpty {
@@ -86,7 +88,7 @@ struct ContentView: View {
                 Text("开启后，滚动到实际最新请求所在位置；若目录已折叠则定位到该目录。手动向上滚动会暂停，可再次勾选开启。")
                 Divider()
                 Text("记录保留").font(.callout.weight(.semibold))
-                Text("最多保留 2,000 条请求，优先保留活跃长连接。正文保留预算为 64 MiB，达到预算时释放较早正文；被释放的正文无法恢复。")
+                Text("优先保留活跃长连接和收藏请求。点击底部状态栏设置容量，达到预算时释放较早正文；被释放的正文无法恢复。")
                 HStack { Spacer(); Button("知道了") { showRequestListHelp = false } }
               }.font(.callout).padding(16).frame(width: 300)
             }
@@ -183,7 +185,7 @@ struct ContentView: View {
       }
     }.sheet(
       isPresented: $store.showConnection
-    ) { ConnectionView() }.sheet(isPresented: $store.showProxySettings) {
+    ) { ConnectionView() }.sheet(isPresented: $store.showLimits) { RetentionPanel(limits: store.configuredLimits) }.sheet(isPresented: $store.showProxySettings) {
       ProxySettingsView()
     }.sheet(isPresented: Binding(get: { store.requestToEdit != nil }, set: { if !$0 { store.requestToEdit = nil } })) {
       if let draft = store.requestToEdit { RequestEditorView(draft: draft) { store.replayRequest($0) } }

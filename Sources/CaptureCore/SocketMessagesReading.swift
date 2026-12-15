@@ -5,11 +5,11 @@ public struct SocketMessagesReading {
   private var snapshot: [SocketMessage]?
   public init() {}
   public var isPaused: Bool { snapshot != nil }
-  public mutating func pause(messages: [SocketMessage]) {
+  public mutating func pause(messages: [SocketMessage], count: Int = 500, mib: Int = 4) {
     var bytes = 0
     var retained: [SocketMessage] = []
-    for message in messages.suffix(500).reversed() {
-      guard bytes + message.retainedBytes <= 4 * 1_024 * 1_024 else { break }
+    for message in messages.suffix(max(0, count)).reversed() {
+      guard bytes + message.retainedBytes <= mib * 1_024 * 1_024 else { break }
       retained.append(message)
       bytes += message.retainedBytes
     }
@@ -32,7 +32,7 @@ public struct SocketMessagesReading {
 }
 
 public enum SocketMessagesExport {
-  public static func encode(flow: CaptureFlow, messages: [SocketMessage]) throws -> Data {
+  public static func encode(flow: CaptureFlow, messages: [SocketMessage], count: Int = 500, perFlow: Int = 4, total: Int = 8) throws -> Data {
     struct Document: Encodable {
       let format = "StarRaft.SocketMessages"
       let version = 1
@@ -41,13 +41,12 @@ public enum SocketMessagesExport {
       let mappedURL: String?
       let connection: WebSocketInfo?
       let droppedMessages: Int
-      let captureLimits = ["messageBytes": 65_536, "messagesPerConnection": 500,
-        "bytesPerConnection": 4 * 1_024 * 1_024, "globalMessageBytes": 8 * 1_024 * 1_024]
+      let captureLimits: [String: Int]
       let messages: [SocketMessage]
     }
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
     return try encoder.encode(Document(flowID: flow.id, url: flow.url, mappedURL: flow.mappedURL,
-      connection: flow.webSocket, droppedMessages: flow.socketDroppedMessages ?? 0, messages: messages))
+      connection: flow.webSocket, droppedMessages: flow.socketDroppedMessages ?? 0, captureLimits: ["messageBytes": 65536, "messagesPerConnection": count, "bytesPerConnection": perFlow << 20, "globalMessageBytes": total << 20], messages: messages))
   }
 }

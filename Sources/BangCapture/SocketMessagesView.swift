@@ -8,6 +8,8 @@ import SwiftUI
 struct SocketMessagesView: View {
   @EnvironmentObject private var store: AppStore
   let flow: CaptureFlow
+  @State private var workbench: WorkbenchSnapshot?
+  private struct WorkbenchSnapshot: Identifiable { let id = UUID(); let messages: [SocketMessage] }
   @State private var resend: SocketMessage?
   @State private var comparison: MQTTComparisonSelection?
   @State private var reading = SocketMessagesReading()
@@ -39,6 +41,8 @@ struct SocketMessagesView: View {
           Text(protocolName).font(.system(size: 11, design: .monospaced))
         }
         Spacer()
+        Button("MQTT 工作台…") { workbench = WorkbenchSnapshot(messages: messages) }
+          .disabled(!messages.contains { $0.mqtt?.isEmpty == false })
         Text("保留 \(messages.count) 条消息").foregroundStyle(.secondary)
       }.font(.system(size: 11)).padding(.horizontal, 10).padding(.vertical, 7).background(.bar)
       if flow.webSocket?.closeCode != nil || flow.webSocket?.closeReason != nil {
@@ -67,7 +71,7 @@ struct SocketMessagesView: View {
         Toggle("自动跟随", isOn: $followLatest).toggleStyle(.checkbox)
         Button(reading.isPaused ? "恢复显示" : "暂停显示") {
           if reading.isPaused { reading.resume() }
-          else { reading.pause(messages: messages) }
+          else { reading.pause(messages: messages, count: store.limits.count, mib: store.limits.perFlow) }
         }
         if reading.isPaused { Text("显示已暂停，抓包继续").foregroundStyle(.orange) }
         Spacer(minLength: 0)
@@ -108,10 +112,11 @@ struct SocketMessagesView: View {
             .font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity) }
         }.frame(minHeight: 130)
       }
-      Text("每连接最多保留 500 条 / 4 MiB，所有连接共享 8 MiB 消息预算；单条最多捕获 64 KiB。")
+      Text("每连接最多保留 \(store.limits.count) 条 / \(store.limits.perFlow) MiB，所有连接共享 \(store.limits.total) MiB 消息预算；单条最多捕获 64 KiB。")
         .font(.system(size: 10)).foregroundStyle(.secondary)
         .padding(.horizontal, 10).padding(.vertical, 5).frame(maxWidth: .infinity, alignment: .leading).background(.bar)
     }
+    .sheet(item: $workbench) { MQTTWorkbench(messages: $0.messages) }
     .sheet(item: $resend) { SocketResendEditor(flowID: flow.id, message: $0) }
     .sheet(item: $comparison) { MQTTComparisonView(selection: $0) }
     .onChange(of: flow.id) { _, _ in

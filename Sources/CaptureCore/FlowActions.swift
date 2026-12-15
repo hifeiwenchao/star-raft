@@ -41,12 +41,9 @@ public enum FlowActions {
   }
 
   public static func filter(_ flows: [CaptureFlow], query: String, method: String, status: String, host: String, protocolFilter: String = "") -> [CaptureFlow] {
-    let query = query.lowercased()
+    let predicate = CaptureQuery.predicate(query)
     return flows.filter { flow in
-      let matchesQuery = query.isEmpty || flow.url.lowercased().contains(query)
-        || flow.effectiveURL.lowercased().contains(query)
-        || flow.method.lowercased().contains(query) || flow.host.lowercased().contains(query)
-        || flow.statusCode.map { String($0).contains(query) } == true
+      let matchesQuery = predicate(flow)
       let matchesMethod = method.isEmpty || flow.method.caseInsensitiveCompare(method) == .orderedSame
       let matchesHost = host.isEmpty || flow.host.lowercased().contains(host.lowercased())
         || URLComponents(string: flow.effectiveURL)?.host?.lowercased().contains(host.lowercased()) == true

@@ -7,6 +7,8 @@ struct MQTTComparisonSelection: Identifiable {
   let messages: [SocketMessage]
   let current: SocketMessage
   let packetIndex: Int
+  var baseline: SocketMessage? = nil
+  var baselineIndex = 0
 }
 
 struct MQTTComparisonView: View {
@@ -30,7 +32,7 @@ struct MQTTComparisonView: View {
       }
       HStack(spacing: 12) {
         LabeledContent("业务 ID 路径") {
-          TextField("可选，如 data.matchId", text: $businessIDPath).labelsHidden()
+          TextField("可选，如 data.matchId", text: $businessIDPath).labelsHidden().disabled(selection.baseline != nil)
             .help("填写后按同一 Topic 和业务 ID 查找上一条消息")
         }
         LabeledContent("忽略字段") {
@@ -82,7 +84,7 @@ struct MQTTComparisonView: View {
         let keys = ignored.components(separatedBy: CharacterSet(charactersIn: ",，"))
           .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         let result = try await MQTTComparison.compare(messages: selection.messages, messageID: selection.current.id,
-          packetIndex: selection.packetIndex, businessIDPath: businessIDPath, ignoring: Set(keys))
+          packetIndex: selection.packetIndex, businessIDPath: businessIDPath, ignoring: Set(keys), baseline: selection.baseline, baselineIndex: selection.baselineIndex)
         if !Task.isCancelled { comparison = result }
       } catch {
         if !Task.isCancelled { notice = error.localizedDescription }

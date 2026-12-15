@@ -9,6 +9,7 @@ from tkinter import filedialog, messagebox, ttk
 from urllib.parse import urlsplit
 
 from portable.capture_model import CaptureModel, EventInbox
+from portable.filters import field, matches, topic_matches
 from portable.mqtt_comparison import compare
 from portable.runtime import CaptureRuntime
 from portable.update_ui import UpdateMenu
@@ -74,7 +75,14 @@ class Desktop:
         root.minsize(740, 440)
         self.inbox = EventInbox()
         self.runtime = runtime_factory(self.inbox.put)
-        self.model = CaptureModel()
+        self.limits_path = self.runtime.certificate_path.parent.parent / 'limits.json'
+        self.model = self.make_model()
+        self.topic = tk.StringVar()
+        self.field_path = tk.StringVar()
+        self.publish = tk.BooleanVar()
+        self.paused = tk.BooleanVar()
+        self.shown_message = None
+        self.snapshot = None
         self.nodes = {}
         self.folders = {}
         self.reverse_folders = {}
@@ -95,6 +103,60 @@ class Desktop:
         self.configure_state("stopped")
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.after(40, self.poll)
+
+    def make_model(self):
+        try:
+            rows, mib, count, per_flow = json.loads(self.limits_path.read_text(encoding='utf-8'))
+            if all(type(n) is int for n in (rows, mib, count, per_flow)) and 100 <= rows <= 10000 and 4 <= mib <= 256 and 50 <= count <= 5000 and 1 <= per_flow <= min(mib, 16):
+                return CaptureModel(rows, mib << 20, count, per_flow << 20)
+        except (OSError, ValueError, TypeError, RecursionError):
+            pass
+        return CaptureModel()
+
+    def limits(self):
+        window = tk.Toplevel(self.root)
+        window.title('性能与存储')
+        m = self.model
+        fields = []
+        for label, n in [('请求上限 100–10000', m.max_flows), ('总容量 MiB 4–256', m.budget >> 20),
+                         ('每连接消息 50–5000', m.max_messages), ('每连接 MiB 1–16', m.per_flow >> 20)]:
+            ttk.Label(window, text=label).pack(anchor='w', padx=16)
+            entry = ttk.Entry(window)
+            entry.insert(0, str(n))
+            entry.pack(padx=16, pady=4)
+            fields.append(entry)
+
+        def save():
+            try:
+                rows, mib, count, per_flow = [int(e.get()) for e in fields]
+                if not (100 <= rows <= 10000 and 4 <= mib <= 256 and 50 <= count <= 5000 and 1 <= per_flow <= min(mib, 16)):
+                    raise ValueError('请检查容量范围和单连接上限')
+                self.limits_path.parent.mkdir(parents=True, exist_ok=True)
+                self.limits_path.write_text(json.dumps([rows, mib, count, per_flow]), encoding='utf-8')
+            except (ValueError, OSError) as error:
+                messagebox.showerror('保存失败', str(error), parent=window)
+                return
+            window.destroy()
+        ttk.Button(window, text='保存，清空全部或重启后生效', command=save).pack(padx=16, pady=10)
+
+    def favorite(self):
+        if self.active_flow in self.model.flows:
+            self.model.favorites.symmetric_difference_update([self.active_flow])
+            self.upsert(self.active_flow)
+            self.count()
+
+    def keep_favorites(self):
+        if not self.model.favorites:
+            return
+        self.model.keep_favorites()
+        for key in list(self.nodes):
+            if key not in self.model.flows:
+                self.remove(key)
+        if self.active_flow not in self.model.flows:
+            self.active_flow = None
+            self.snapshot = None
+        self.refresh()
+        self.count()
 
     def build(self):
         bar = ttk.Frame(self.root, padding=(8, 6))
@@ -119,7 +181,12 @@ class Desktop:
         self.tabs = ttk.Notebook(split)
         split.add(left, weight=1)
         split.add(self.tabs, weight=3)
-        ttk.Label(left, text="搜索域名、URL、方法或状态码").pack(anchor="w")
+        actions = ttk.Frame(left)
+        actions.pack(fill='x')
+        for title, action in [('切换收藏', self.favorite), ('清空未收藏', self.keep_favorites), ('容量', self.limits)]:
+            ttk.Button(actions, text=title, command=action).pack(side='left')
+        self.root.bind('<Control-d>', lambda _: self.favorite())
+        ttk.Label(left, text='组合搜索  method:GET status:>=400 -is:static').pack(anchor='w')
         ttk.Entry(left, textvariable=self.search).pack(fill="x", pady=(2, 5))
         self.search.trace_add("write", self.queue_rebuild)
         self.tree = ttk.Treeview(left, show="tree", selectmode="browse")
@@ -134,7 +201,17 @@ class Desktop:
             self.tabs.add(frame, text=name)
         page = ttk.Frame(self.tabs)
         self.tabs.add(page, text="消息")
-        ttk.Button(page, text="清空本连接消息", command=self.clear_messages).pack(anchor="e", padx=4)
+        tools = ttk.Frame(page)
+        tools.pack(fill='x')
+        ttk.Label(tools, text='Topic').pack(side='left')
+        ttk.Entry(tools, textvariable=self.topic, width=15).pack(side='left')
+        ttk.Label(tools, text='字段路径').pack(side='left')
+        ttk.Entry(tools, textvariable=self.field_path, width=12).pack(side='left')
+        ttk.Checkbutton(tools, text='PUBLISH', variable=self.publish, command=self.refilter).pack(side='left')
+        ttk.Checkbutton(tools, text='暂停显示', variable=self.paused, command=self.pause).pack(side='left')
+        ttk.Button(tools, text='清空消息', command=self.clear_messages).pack(side='right')
+        for variable in (self.topic, self.field_path):
+            variable.trace_add('write', self.refilter)
         panes = ttk.Panedwindow(page, orient="vertical")
         panes.pack(fill="both", expand=True)
         listing = ttk.Frame(panes)
@@ -194,6 +271,8 @@ class Desktop:
                     self.remove(old)
                     if self.active_flow == old:
                         self.active_flow = None
+                        self.snapshot = None
+                        self.paused.set(False)
                         self.refresh()
         for key in changed:
             if key in self.model.flows:
@@ -205,7 +284,8 @@ class Desktop:
         self.root.after(40, self.poll)
 
     def count(self):
-        self.indicator.set(f"{len(self.nodes)} / {len(self.model.flows)} 条请求" +
+        m = self.model
+        self.indicator.set(f"匹配 {len(self.nodes)} · 请求 {len(m.flows)}/{m.max_flows} · {m.bytes >> 20}/{m.budget >> 20} MiB · 淘汰 {m.evictions} 请求（活跃 {m.lost_connections}）/ {m.dropped} 消息" +
                            (f" · 界面过载，已略过 {self.lost} 个事件" if self.lost else ""))
 
     def queue_rebuild(self, *_):
@@ -234,15 +314,15 @@ class Desktop:
 
     def upsert(self, key):
         flow = self.model.flows[key]
-        q = self.search.get().strip().casefold()
-        if q and not any(q in str(flow.get(k) or "").casefold() for k in ("url", "mappedURL", "method", "statusCode")):
+        q = self.search.get().strip()
+        if q and not matches(flow, self.model.messages.get(key, ()), key in self.model.favorites, q):
             self.remove(key)
             return
         host, dirs, label = url_parts(flow)
         path = (host, *dirs)
         if key in self.nodes and self.flow_paths[key] != path:
             self.remove(key)
-        text = ("⚠ " if flow.get("error") else "") + label[:160]
+        text = ("★ " if key in self.model.favorites else "") + ("⚠ " if flow.get("error") else "") + label[:160]
         if key in self.nodes:
             self.tree.item(self.nodes[key], text=text)
             if q:
@@ -267,7 +347,20 @@ class Desktop:
     def choose(self, *_):
         selected = self.tree.selection()
         row = self.tree.item(selected[0], "values") if selected else ()
+        if self.active_flow != (row[0] if row else None):
+            self.paused.set(False)
+            self.snapshot = None
         self.active_flow = row[0] if row else None
+        self.refresh()
+
+    def pause(self):
+        self.snapshot = tuple(self.model.messages.get(self.active_flow, ())) if self.paused.get() else None
+        self.refresh()
+
+    def refilter(self, *_):
+        for mid in self.message_items:
+            self.socket_list.delete(mid)
+        self.message_items = {}
         self.refresh()
 
     def refresh(self):
@@ -282,7 +375,13 @@ class Desktop:
         replace_text(self.texts["请求"], show_side(flow, "request"))
         replace_text(self.texts["响应"], show_side(flow, "response"))
         messages = self.model.messages.get(key, ())
-        current = {msg["id"]: msg for msg, _ in messages}
+        if self.snapshot is not None and key in self.model.flows:
+            messages = self.snapshot
+        pattern, publish = self.topic.get(), self.publish.get()
+
+        def keep(packet):
+            return (not publish or packet.get('packetType') == 'PUBLISH') and (not pattern or topic_matches(packet.get('topic') or '', pattern))
+        current = {msg['id']: msg for msg, _ in messages if not (pattern or publish) or any(keep(p) for p in msg.get('mqtt') or [])}
         for mid in self.message_items.keys() - current.keys():
             self.socket_list.delete(mid)
         for mid, msg in current.items():
@@ -290,6 +389,8 @@ class Desktop:
                 continue
             packets = msg.get("mqtt") or []
             summary = ", ".join(f"{p.get('packetType', '')} {p.get('topic', '')}".strip() for p in packets)
+            if self.field_path.get():
+                summary = ', '.join((field(p.get('payloadText'), self.field_path.get()) or '—')[:160] for p in packets if keep(p))
             summary = summary or msg.get("text") or f"二进制 · {msg.get('byteCount', 0)} B"
             time = datetime.fromtimestamp(msg["timestamp"]).strftime("%H:%M:%S")
             self.socket_list.insert("", "end", iid=mid, values=("↑ 发送" if msg.get("fromClient") else "↓ 接收",
@@ -300,6 +401,9 @@ class Desktop:
     def show_message(self, *_):
         selection = self.socket_list.selection()
         msg = self.message_items.get(selection[0]) if selection else None
+        if self.shown_message is msg:
+            return
+        self.shown_message = msg
         text = ""
         if msg:
             text = (json.dumps(msg["mqtt"], ensure_ascii=False, indent=2) if msg.get("mqtt")
@@ -307,6 +411,8 @@ class Desktop:
         replace_text(self.message_text, preview(text))
 
     def clear_messages(self):
+        self.snapshot = None
+        self.paused.set(False)
         self.inbox.clear_messages(self.active_flow)
         self.model.clear_messages(self.active_flow)
         self.refresh()
@@ -375,7 +481,9 @@ class Desktop:
 
     def clear(self):
         self.inbox.clear()
-        self.model.clear()
+        self.model = self.make_model()
+        self.snapshot = None
+        self.paused.set(False)
         for key in list(self.nodes):
             self.remove(key)
         self.active_flow = None

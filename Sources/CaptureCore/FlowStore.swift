@@ -17,6 +17,9 @@ public final class FlowStore {
   // Positions include the number of rows removed from the front so an ordinary
   // FIFO eviction does not reindex every retained request.
   private var positions: [String: Int] = [:]
+  private var messageIDs: [String: Set<String>] = [:]
+  public private(set) var evictions = 0
+  public private(set) var droppedMessages = 0
   private var firstPosition = 0
 
   private func index(of id: String) -> Int? {
@@ -25,6 +28,8 @@ public final class FlowStore {
 
   private func removeFlow(at index: Int) -> CaptureFlow {
     let removed = flows.remove(at: index)
+    messageIDs.removeValue(forKey: removed.id)
+    evictions += 1
     positions.removeValue(forKey: removed.id)
     // Pinned open sockets can make eviction land in the middle. Reindex only
     // the smaller side; positions on the other side remain valid.
@@ -50,6 +55,9 @@ public final class FlowStore {
   public func clear() {
     flows.removeAll()
     positions.removeAll()
+    messageIDs.removeAll()
+    evictions = 0
+    droppedMessages = 0
     firstPosition = 0
     retainedBodyBytes = 0
     retainedSocketBytes = 0
@@ -64,6 +72,7 @@ public final class FlowStore {
       || (flows[index].socketDroppedMessages ?? 0) > 0 else { return false }
     retainedSocketBytes -= socketBytesByFlow.removeValue(forKey: id) ?? 0
     // Keep explicit empty values so an incoming flow snapshot cannot restore old history.
+    messageIDs.removeValue(forKey: id)
     flows[index].socketMessages = []
     flows[index].socketDroppedMessages = 0
     return true
@@ -93,7 +102,7 @@ public final class FlowStore {
     if event.type == "webSocketMessage" {
       guard let id = event.flowID, let message = event.socketMessage,
         let index = index(of: id),
-        !(flows[index].socketMessages ?? []).contains(where: { $0.id == message.id }) else { return }
+        messageIDs[id, default: []].insert(message.id).inserted else { return }
       if flows[index].socketMessages == nil { flows[index].socketMessages = [] }
       flows[index].socketMessages?.append(message)
       retainedSocketBytes += message.retainedBytes
@@ -115,6 +124,9 @@ public final class FlowStore {
       let previousSocketBytes = socketBytesByFlow[incoming.id] ?? 0
       let mergedSocketBytes = flows[index].socketMessages != nil
         ? previousSocketBytes : socketBytes(merged)
+      if flows[index].socketMessages == nil, let messages = merged.socketMessages {
+        messageIDs[merged.id] = Set(messages.map(\.id))
+      }
       flows[index] = merged
       socketBytesByFlow[incoming.id] = mergedSocketBytes
       retainedSocketBytes += mergedSocketBytes - previousSocketBytes
@@ -125,6 +137,7 @@ public final class FlowStore {
       // creates rows, so clear/eviction need no ever-growing ID tombstones.
       positions[incoming.id] = firstPosition + flows.count
       flows.append(incoming)
+      if let messages = incoming.socketMessages { messageIDs[incoming.id] = Set(messages.map(\.id)) }
       retainedBodyBytes += bodyBytes(incoming)
       let incomingSocketBytes = socketBytes(incoming)
       socketBytesByFlow[incoming.id] = incomingSocketBytes
@@ -132,7 +145,8 @@ public final class FlowStore {
       while flows.count > maxCount {
         // Preserve live message destinations while ordinary/closed rows can be
         // discarded. A store containing only open sockets still stays bounded.
-        let index = flows.firstIndex { $0.webSocket?.state != "open" } ?? 0
+        let index = flows.firstIndex { $0.webSocket?.state != "open" && $0.annotation?.isFavorite != true }
+          ?? flows.firstIndex { $0.webSocket?.state != "open" } ?? 0
         let removed = removeFlow(at: index)
         if removed.id == incoming.id, unretainedRequestCount < Int.max {
           unretainedRequestCount += 1
@@ -159,6 +173,8 @@ public final class FlowStore {
     guard let first = flows[index].socketMessages?.first else { return }
     retainedSocketBytes -= first.retainedBytes
     socketBytesByFlow[flows[index].id, default: 0] -= first.retainedBytes
+    messageIDs[flows[index].id]?.remove(first.id)
+    droppedMessages += 1
     flows[index].socketMessages?.removeFirst()
     let previous = flows[index].socketDroppedMessages ?? 0
     flows[index].socketDroppedMessages = previous < Int.max ? previous + 1 : Int.max

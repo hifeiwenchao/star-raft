@@ -32,7 +32,7 @@ public struct CapturedBody: Codable, Hashable, Sendable {
     self.wireByteCount = wireByteCount
   }
 
-  var retainedBytes: Int {
+  public var retainedBytes: Int {
     // Count the retained representations, including base64 expansion, not wire size.
     (text?.utf8.count ?? 0) + (base64?.utf8.count ?? 0)
   }

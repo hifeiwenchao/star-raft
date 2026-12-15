@@ -41,6 +41,9 @@ struct StarRaftApp: App {
           Button("清除最近记录") { store.clearRecentSessions() }
         }.disabled(store.recentSessionURLs.isEmpty)
         SessionRecoveryMenu(store: store)
+        Button("性能与存储…") { store.showLimits = true }
+        Button("切换收藏") { store.toggleFavorite() }.keyboardShortcut("d").disabled(store.selectedFlow == nil)
+        Button("清空未收藏请求") { store.keepFavorites() }.disabled(!store.flows.contains { $0.annotation?.isFavorite == true })
         Button("清空请求") { store.clear() }.keyboardShortcut("k", modifiers: [.command])
         Button("导出脱敏 HAR…") { store.exportHAR(redactSensitive: true) }
           .keyboardShortcut("e", modifiers: [.command])

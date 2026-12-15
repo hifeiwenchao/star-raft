@@ -5,6 +5,7 @@ struct RequestFiltersView: View {
   @EnvironmentObject private var store: AppStore
   @State private var showingFilters = false
 
+  @AppStorage("savedCaptureFilters") private var saved = ""
   private var activeCount: Int {
     [!store.protocolFilter.isEmpty, !store.methodFilter.isEmpty, !store.statusFilter.isEmpty,
      !store.hostFilter.isEmpty, store.annotationFilter != .all].filter { $0 }.count
@@ -16,7 +17,7 @@ struct RequestFiltersView: View {
         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
         TextField("搜索请求", text: $store.search)
           .textFieldStyle(.plain)
-          .help("搜索域名、路径、方法或状态码")
+          .help("组合搜索 method:POST status:>=400 duration:>1s size:>1mb body:关键词 json:data.id topic:device/+/status -host:example.org regex:路径")
         if !store.search.isEmpty {
           Button { store.search = "" } label: { Image(systemName: "xmark.circle.fill") }
             .buttonStyle(.plain).foregroundStyle(.secondary)
@@ -27,6 +28,20 @@ struct RequestFiltersView: View {
       .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 5))
       .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(store.search.isEmpty ? Color.primary.opacity(0.1) : Color.accentColor.opacity(0.6)))
 
+      Menu {
+        Button("仅异常") { store.search = "is:error" }
+        Button("隐藏静态资源") { store.search = "-is:static" }
+        Button("慢请求") { store.search = "duration:>1s" }
+        Button("MQTT 发布") { store.search = "topic:#" }
+        Divider()
+        Button("保存当前搜索到本机") {
+          saved = ([store.search] + saved.components(separatedBy: "\n").filter { !$0.isEmpty && $0 != store.search }).prefix(15).joined(separator: "\n")
+        }.disabled(store.search.isEmpty)
+        ForEach(saved.split(separator: "\n").map(String.init), id: \.self) { term in
+          Button(term) { store.search = term }
+        }
+        Button("清空已保存搜索") { saved = "" }
+      } label: { Image(systemName: "bookmark") }.fixedSize()
       Button { showingFilters.toggle() } label: {
         HStack(spacing: 4) {
           Image(systemName: "line.3.horizontal.decrease.circle")
