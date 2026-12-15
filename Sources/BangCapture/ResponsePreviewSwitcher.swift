@@ -6,21 +6,23 @@ struct ResponsePreviewSwitcher<Original: View>: View {
   @ObservedObject var rules: DecryptionRules
   let visible: Bool
   @ViewBuilder var original: () -> Original
-  @State private var showPlaintext = true
+  @State private var mode = 0
 
   var body: some View {
     if visible, let rule = rules.matching(flow.url) {
       VStack(spacing: 0) {
         HStack {
           Text("响应").fontWeight(.medium)
-          Picker("响应预览", selection: $showPlaintext) {
-            Text("明文").tag(true)
-            Text("原文").tag(false)
+          Picker("响应预览", selection: $mode) {
+            Text("明文").tag(0)
+            Text("原文").tag(1)
+            Text("并排").tag(2)
           }.labelsHidden().pickerStyle(.segmented).fixedSize()
           Spacer()
         }.font(.caption).padding(.horizontal, 8).padding(.vertical, 3)
-        if showPlaintext { PlaintextPane(flow: flow, rule: rule) } else { original() }
-      }.onChange(of: flow.id) { _, _ in showPlaintext = true }
+        if mode == 2 { HSplitView { original(); PlaintextPane(flow: flow, rule: rule) } }
+        else if mode == 0 { PlaintextPane(flow: flow, rule: rule) } else { original() }
+      }.onChange(of: flow.id) { _, _ in mode = 0 }
     } else { original() }
   }
 }

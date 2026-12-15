@@ -71,6 +71,19 @@ struct DecryptionRulesView: View {
         Button("编辑…") { if let index { editor = store.rules[index] } }.disabled(index == nil)
         Button("删除…") { if let index { deletion = store.rules[index] } }.disabled(index == nil)
         Spacer()
+        Menu("文件") {
+          Button("导入为停用规则…") {
+            do {
+              guard let list = try LibraryFiles.load([DecryptionRule].self, limit: 2 << 20) else { return }
+              try DecryptionRuleFile.validate(list)
+              persist(store.rules + list.map { DecryptionRule(enabled: false, location: $0.location, language: $0.language, script: $0.script) })
+            } catch { self.error = error.localizedDescription }
+          }
+          Button("导出规则…") {
+            do { try LibraryFiles.save(store.rules, name: "decryption.json", limit: 2 << 20) }
+            catch { self.error = error.localizedDescription }
+          }
+        }.fixedSize()
         Button("上移") { move(-1) }.disabled(!canMove(-1))
         Button("下移") { move(1) }.disabled(!canMove(1))
       }
@@ -137,6 +150,14 @@ private struct DecryptionRuleEditor: View {
         Text("Python · PyCryptodome").tag("python")
         Text("JavaScript · CryptoJS").tag("javascript")
       }.pickerStyle(.segmented)
+      HStack {
+        Menu("替换为模板") {
+          Button("默认模板") { rule.script = rule.language == "python" ? DecryptionRule.pythonTemplate : DecryptionRule.javascriptTemplate }
+          Button("UTF-8 文本") { rule.script = rule.language == "python" ? "def decrypt(body, context):\n    return body.decode('utf-8')" : "function decrypt(body, context) { return context.bodyText; }" }
+          Button("Base64 文本") { rule.script = rule.language == "python" ? "import base64\ndef decrypt(body, context):\n    return base64.b64decode(body).decode('utf-8')" : "function decrypt(body, context) { return CryptoJS.enc.Base64.parse(context.bodyText).toString(CryptoJS.enc.Utf8); }" }
+        }.fixedSize()
+        Text("脚本可读取请求头和响应，Python 可访问本机资源。仅运行已审查的代码。").font(.caption).foregroundStyle(.orange)
+      }
       Text("decrypt(body, context) 可返回明文或 JSON。context 提供 url、method，以及由 name/value 组成的 requestHeaders、responseHeaders 列表。")
         .font(.caption).foregroundStyle(.secondary)
       TextEditor(text: $rule.script).font(.body.monospaced()).border(.secondary.opacity(0.35))
@@ -191,10 +212,11 @@ private struct DecryptionRuleEditor: View {
     testing = true
     task = Task {
       do {
+        let started = ContinuousClock.now
         let text = try await PythonDecryption.run(script: draft.script, flow: sample, language: draft.language)
         guard !Task.isCancelled else { return }
         let preview = TextPreview.make(text, maxBytes: 8192, lineBytes: 1000, maxLines: 60)
-        result = preview.text + (preview.truncated ? "\n…（仅显示试运行预览）" : "")
+        result = "试运行耗时 " + started.duration(to: .now).formatted(.units(allowed: [.milliseconds])) + "\n" + preview.text + (preview.truncated ? "\n…（仅显示试运行预览）" : "")
       } catch {
         guard !Task.isCancelled else { return }
         self.error = error.localizedDescription

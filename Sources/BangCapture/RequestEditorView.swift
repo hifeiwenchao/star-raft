@@ -20,6 +20,7 @@ struct RequestEditorView: View {
     let validationError = fields.validationError
     VStack(alignment: .leading, spacing: 14) {
       Text(title).font(.title2.bold())
+      RequestLibraryBar(fields: $fields)
       RequestDraftEditor(fields: $fields)
       if let error = validationError {
         Text(error).foregroundStyle(.red).font(.callout).textSelection(.enabled)
@@ -120,10 +121,12 @@ struct RequestDraftFields {
     mode = newMode
   }
 
-  func makeDraft() throws -> RequestDraft {
+  func makeDraft(validate: Bool = true) throws -> RequestDraft {
     let encoded = mode == .text ? Data(bodyText.utf8).base64EncodedString() : bodyText
     let draft = RequestDraft(method: method, url: url, headers: try RequestDraft.parseHeaders(headerText), bodyBase64: hadBody || !bodyText.isEmpty ? encoded : nil)
-    try draft.validate()
+    if validate {
+      try draft.validate()
+    }
     return draft
   }
 

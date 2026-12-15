@@ -122,6 +122,10 @@ struct JSONTreeTable: NSViewRepresentable {
       for (title, action) in [
         ("复制名称", #selector(copyName(_:))),
         ("复制完整值", #selector(copyValue(_:))),
+        ("展开全部", #selector(expandAll(_:))),
+        ("折叠全部", #selector(collapseAll(_:))),
+        ("复制 JSONPath", #selector(copyPath(_:))),
+        ("查看时间、Base64 或内嵌 JSON…", #selector(inspectValue(_:))),
         ("复制 JSON Pointer", #selector(copyPointer(_:))),
       ] {
         let entry = NSMenuItem(title: title, action: action, keyEquivalent: "")
@@ -134,6 +138,32 @@ struct JSONTreeTable: NSViewRepresentable {
     private func paste(_ value: String) {
       NSPasteboard.general.clearContents()
       NSPasteboard.general.setString(value, forType: .string)
+    }
+
+    @objc private func expandAll(_ sender: NSMenuItem) { outline?.expandItem(nil, expandChildren: true) }
+    @objc private func collapseAll(_ sender: NSMenuItem) { outline?.collapseItem(nil, collapseChildren: true) }
+    @objc private func copyPath(_ sender: NSMenuItem) {
+      guard let payload = sender.representedObject as? [String: String], let pointer = payload["pointer"], let text = payload["source"],
+        let result = JSONInspection.path(pointer: pointer, from: text) else { return }
+      paste(result)
+    }
+    @objc private func inspectValue(_ sender: NSMenuItem) {
+      guard let payload = sender.representedObject as? [String: String], let pointer = payload["pointer"], let text = payload["source"],
+        let value = JSONInspection.copyValue(pointer: pointer, from: text) else { return }
+      let alert = NSAlert()
+      alert.messageText = "值预览"
+      var preview = value
+      if [10, 13].contains(value.count), let n = Int64(value) {
+        preview = Date(timeIntervalSince1970: Double(n) / (value.count == 13 ? 1000 : 1)).formatted(date: .complete, time: .complete)
+      } else if let data = Data(base64Encoded: value), let decoded = String(data: data, encoding: .utf8) { preview = decoded }
+      let body = JSONInspection.parse(preview)?.formatted ?? preview
+      let scroll = NSTextView.scrollableTextView()
+      scroll.frame = NSRect(x: 0, y: 0, width: 440, height: 245)
+      let view = scroll.documentView as? NSTextView
+      view?.isEditable = false
+      view?.string = TextPreview.make(body, maxBytes: 65536, lineBytes: 2048, maxLines: 500).text
+      alert.accessoryView = scroll
+      alert.runModal()
     }
 
     @objc private func copyPointer(_ sender: NSMenuItem) {

@@ -68,11 +68,18 @@ struct SocketMessagesView: View {
       filtering = false
     }
   }
+  private var closeDescription: String {
+    var label = "连接关闭"
+    if let code = flow.webSocket?.closeCode { label = "关闭代码 \(code)" }
+    if let reason = flow.webSocket?.closeReason { label += " · " + InspectorPreview.text(reason) }
+    return label
+  }
   @ViewBuilder private var connectionHeader: some View {
+      let connected: Bool = flow.webSocket?.state == "open"
+      let color: Color = connected ? Color.green : Color.secondary
       HStack(spacing: 8) {
-        Label(flow.webSocket?.state == "open" ? "连接中" : "连接已关闭",
-          systemImage: flow.webSocket?.state == "open" ? "circle.fill" : "stop.circle")
-          .foregroundStyle(flow.webSocket?.state == "open" ? .green : .secondary)
+        Label(connected ? "连接中" : "连接已关闭", systemImage: connected ? "circle.fill" : "stop.circle")
+          .foregroundStyle(color)
         if let protocolName = flow.webSocket?.subprotocol, !protocolName.isEmpty {
           Text(protocolName).font(.system(size: 11, design: .monospaced))
         }
@@ -82,8 +89,7 @@ struct SocketMessagesView: View {
         Text("保留 \(messages.count) 条消息").foregroundStyle(.secondary)
       }.font(.system(size: 11)).padding(.horizontal, 10).padding(.vertical, 7).background(.bar)
       if flow.webSocket?.closeCode != nil || flow.webSocket?.closeReason != nil {
-        Text((flow.webSocket?.closeCode.map { "关闭代码 \($0)" } ?? "连接关闭")
-          + (flow.webSocket?.closeReason.map { " · " + InspectorPreview.text($0) } ?? ""))
+        Text(verbatim: closeDescription)
           .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.vertical, 4)
           .frame(maxWidth: .infinity, alignment: .leading)
       }

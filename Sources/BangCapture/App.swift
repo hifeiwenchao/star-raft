@@ -1,4 +1,5 @@
 import AppKit
+import CaptureCore
 import SwiftUI
 
 @main
@@ -14,7 +15,13 @@ struct StarRaftApp: App {
     }
     .defaultSize(width: 1200, height: 780)
     .commands {
-      CommandGroup(replacing: .newItem) {}
+      CommandGroup(replacing: .newItem) {
+        Button("新建请求…") { store.requestToEdit = RequestDraft(method: "GET", url: "") }.keyboardShortcut("n")
+        Button("编辑并重发…") { if let flow = store.selectedFlow { store.prepareReplay(flow) } }
+          .keyboardShortcut("r", modifiers: [.command, .shift]).disabled(store.selectedFlow == nil)
+        Button("复制 cURL") { if let flow = store.selectedFlow { store.copy(FlowActions.curlCommand(for: flow)) } }
+          .keyboardShortcut("c", modifiers: [.command, .shift]).disabled(store.selectedFlow == nil)
+      }
       CommandGroup(after: .appInfo) {
         Button("检查更新…") { UpdateController.shared.check() }
       }

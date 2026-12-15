@@ -34,6 +34,24 @@ public struct JSONInspection: Sendable {
     return String(data: data, encoding: .utf8)
   }
 
+  public static func path(pointer: String, from text: String) -> String? {
+    guard var node = try? JSONSerialization.jsonObject(with: Data(text.utf8), options: .fragmentsAllowed) else { return nil }
+    var result = "$"
+    guard !pointer.isEmpty else { return result }
+    guard pointer.first == "/" else { return nil }
+    for token in pointer.dropFirst().split(separator: "/", omittingEmptySubsequences: false) {
+      let key = token.replacingOccurrences(of: "~1", with: "/").replacingOccurrences(of: "~0", with: "~")
+      if let child = (node as? [String: Any])?[key], let quoted = try? JSONEncoder().encode(key) {
+        result += "[" + String(decoding: quoted, as: UTF8.self) + "]"
+        node = child
+      } else if let array = node as? [Any], let i = Int(key), array.indices.contains(i) {
+        result += "[\(i)]"
+        node = array[i]
+      } else { return nil }
+    }
+    return result
+  }
+
   public static func parse(_ text: String) -> JSONInspection? {
     guard !Task.isCancelled,
       let object = try? JSONSerialization.jsonObject(with: Data(text.utf8), options: [.fragmentsAllowed]),

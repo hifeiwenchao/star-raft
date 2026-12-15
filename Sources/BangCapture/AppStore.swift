@@ -771,6 +771,7 @@ final class AppStore: ObservableObject {
       notice = "请先开始抓包，并等待当前重发完成。"; return
     }
     do { try draft.validate() } catch { notice = error.localizedDescription; return }
+    RequestLibrary.shared.record(draft)
     isReplayingRequest = true
     let replayPort = port
     let certificate = certificateDirectory.appendingPathComponent("mitmproxy-ca-cert.pem")
