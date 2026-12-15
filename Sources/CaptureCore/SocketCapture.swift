@@ -49,7 +49,10 @@ public struct SocketMessage: Codable, Hashable, Sendable, Identifiable {
     self.text = text; self.base64 = base64; self.byteCount = byteCount; self.truncated = truncated; self.mqtt = mqtt
   }
   public var retainedBytes: Int {
-    id.utf8.count + kind.utf8.count + (text?.utf8.count ?? 0) + (base64?.utf8.count ?? 0)
-      + (mqtt ?? []).reduce(64) { $0 + $1.retainedBytes }
+    var bytes = 64 + id.utf8.count + kind.utf8.count
+    bytes += text?.utf8.count ?? 0
+    bytes += base64?.utf8.count ?? 0
+    for packet in mqtt ?? [] { bytes += packet.retainedBytes }
+    return bytes
   }
 }
