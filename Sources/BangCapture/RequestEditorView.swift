@@ -17,7 +17,7 @@ struct RequestEditorView: View {
   }
 
   var body: some View {
-    let validationError = fields.validationError
+    let validationError = fields.templateError ?? fields.validationError
     VStack(alignment: .leading, spacing: 14) {
       Text(title).font(.title2.bold())
       RequestLibraryBar(fields: $fields)
@@ -128,6 +128,16 @@ struct RequestDraftFields {
       try draft.validate()
     }
     return draft
+  }
+
+  // Only the request library interprets placeholders. Breakpoints may contain literal braces.
+  var templateError: String? {
+    for text in [url, headerText, mode == .text ? bodyText : ""] {
+      if let start = text.range(of: "{{"), text[start.upperBound...].contains("}}") {
+        return "请求中还有未展开的变量，请在「变量与环境」中补齐并展开。"
+      }
+    }
+    return nil
   }
 
   var validationError: String? {

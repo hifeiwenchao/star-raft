@@ -56,6 +56,28 @@ final class SocketCaptureTests: XCTestCase {
     SocketMessage(id: id, timestamp: time, fromClient: true, kind: "text", text: text,
       byteCount: text.utf8.count, truncated: false)
   }
+  func testRollingWindowLookupAndSavedSessionStayInSync() throws {
+    let store = FlowStore(maxCount: 2, maxSocketMessages: 500)
+    for id in ["evicted", "live", "other"] {
+      store.apply(.init(type: "request", flow: .fixture(id: id)))
+    }
+    XCTAssertNil(store.flow(id: "evicted"))
+    for i in 0..<100_000 {
+      let frame = message(String(i), time: Double(i))
+      store.apply(.init(type: "webSocketMessage", flowID: "live", socketMessage: frame))
+    }
+    let retained = try XCTUnwrap(store.flow(id: "live")?.socketMessages)
+    XCTAssertEqual(retained.map(\.id), (99_500..<100_000).map(String.init))
+    XCTAssertEqual(store.retainedSocketBytes, retained.reduce(0) { $0 + $1.retainedBytes })
+    XCTAssertEqual(store.droppedMessages, 99_500)
+    let saved = try CaptureSessionCodec.data(for: store.flows)
+    XCTAssertTrue(store.clearSocketMessages(for: "live"))
+    XCTAssertEqual(store.retainedSocketBytes, 0)
+    let restored = try CaptureSessionCodec.flows(from: saved)
+    XCTAssertEqual(restored.first?.socketMessages, retained)
+    XCTAssertEqual(restored.first?.socketDroppedMessages, 99_500)
+  }
+
   func testIncrementalMessagesSurviveFlowUpdatesAndClearDoesNotResurrect() {
     let store = FlowStore()
     var flow = CaptureFlow.fixture(id: "ws", statusCode: 101)

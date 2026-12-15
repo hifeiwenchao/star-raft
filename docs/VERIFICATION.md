@@ -301,6 +301,7 @@ Swift消息模型optional兼容旧会话，按flowID增量合并，普通snapsho
 
 ## 1.0.0 本地候选构建 · 2026-12-15
 
-- 本机 Swift 160 项、Python 81 项及发布清单 2 项全部通过。Python → Swift → Python 密码会话互读通过，共享样本包含收藏、原生 MQTT 连接和发布报文。
+- 本机 Swift 161 项、Python 82 项及发布清单 2 项全部通过。Python → Swift → Python 密码会话互读通过，共享样本包含收藏、原生 MQTT 连接和发布报文。
 - 本地隔离服务分别验证原生 TCP 和 TLS 连接的双向转发、分包解码与关闭事件。通过 WS/WSS、重放、断点 UI、运行时和 Python/JavaScript 解密进程检查。
 - 已生成 arm64 和 x86_64 临时签名测试 DMG，校验镜像、内置 HTTP 转发、应用签名完整性、引擎源码一致性及短版本号 1.0.0。Intel 组件在 Rosetta 环境验证。此轮未执行 Developer ID 签名、Apple 公证及线上更新。
+- Swift 模型连续写入 10 万条消息，保留最近 500 条。保存、清空再读取后核对消息顺序、淘汰计数与保留字节数。测试另覆盖排除录制的原生 MQTT 连接释放历史、未展开的请求模板与断点编辑隔离。

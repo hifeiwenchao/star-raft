@@ -1207,6 +1207,7 @@ class CaptureAddon:
         address = f'[{host}]' if ':' in host else host
         url = f'{scheme}://{address}:{port}/'
         if not self.settings.get().records(url):
+            flow.metadata['skip_native_mqtt'] = True
             return
         row = dict(id=flow.id, url=url, host=host, port=port, scheme=scheme, method='MQTT', path='/',
                    httpVersion='TLS' if scheme == 'mqtts' else 'TCP', startedAt=time.time(), requestHeaders=[],
@@ -1219,6 +1220,9 @@ class CaptureAddon:
         self.writer.submit({'type': 'request', 'flow': row})
 
     def tcp_message(self, flow):
+        if flow.metadata.get('skip_native_mqtt'):
+            flow.messages.clear()
+            return
         if 'native_mqtt' not in flow.metadata or not flow.messages:
             return
         message = flow.messages[-1]

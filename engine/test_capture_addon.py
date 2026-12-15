@@ -31,6 +31,21 @@ class CaptureTests(unittest.TestCase):
             getattr(self.addon, hook)(flow) if flow else getattr(self.addon, hook)()
         return [json.loads(line) for line in output.getvalue().splitlines()]
 
+    def test_excluded_reverse_stream_does_not_accumulate_messages(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        mode = SimpleNamespace(scheme='tcp', full_spec='reverse:tcp://localhost:1883', address=('localhost', 1883))
+        flow = SimpleNamespace(client_conn=SimpleNamespace(proxy_mode=mode), metadata={}, messages=[object()])
+        self.addon.settings = Mock()
+        self.addon.settings.get.return_value.records.return_value = False
+        self.assertEqual(self.event('tcp_start', flow), [])
+        self.assertEqual(self.event('tcp_message', flow), [])
+        self.assertEqual(flow.messages, [])
+        flow.metadata.clear()
+        flow.messages.append(object())
+        self.event('tcp_message', flow)
+        self.assertEqual(len(flow.messages), 1)
+
     def test_ready_and_full_response_snapshot(self):
         self.assertEqual(self.event("running"), [{"type": "ready"}])
         flow = tflow.tflow()

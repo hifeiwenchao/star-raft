@@ -25,6 +25,11 @@ enum InspectorPreview { static func text(_ value: String) -> String { value } }
     precondition(drafts.drafts.count == 2)
     let firstSeen = drafts.drafts[request.id]!.firstSeen
     var requestDraft = drafts.drafts[request.id]!
+    var template = requestDraft.fields!
+    template.headerText = "X-Test: {{name}}"
+    precondition(template.templateError != nil && template.validationError == nil)
+    template.headerText = "X-Test: expanded"
+    precondition(template.templateError == nil)
     requestDraft.fields!.method = "PATCH"
     requestDraft.fields!.headerText = "X-Test: edited"
     requestDraft.fields!.bodyText = "unsent request"

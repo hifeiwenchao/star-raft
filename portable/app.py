@@ -367,7 +367,7 @@ class Desktop:
             else:
                 key, evicted = self.model.apply(event, size)
                 if key:
-                    changed[key] = None
+                    changed[key] = changed.get(key, False) or event["type"] != "webSocketMessage"
                 for old in evicted:
                     self.remove(old)
                     if self.active_flow == old:
@@ -375,11 +375,16 @@ class Desktop:
                         self.snapshot = None
                         self.paused.set(False)
                         self.refresh()
-        for key in changed:
-            if key in self.model.flows:
+        query = self.search.get().lower()
+        needs_packets = 'topic:' in query or 'protocol:' in query
+        for key, flow_changed in changed.items():
+            if (flow_changed or needs_packets) and key in self.model.flows:
                 self.upsert(key)
         if self.active_flow in changed:
-            self.refresh()
+            if changed[self.active_flow]:
+                self.refresh()
+            elif not self.paused.get():
+                self.refresh_messages(self.active_flow)
         if changed or lost:
             self.count()
         self.root.after(40, self.poll)
@@ -476,6 +481,9 @@ class Desktop:
         replace_text(self.texts["概览"], overview or "选择左侧请求查看详情")
         replace_text(self.texts["请求"], show_side(flow, "request"))
         replace_text(self.texts["响应"], show_side(flow, "response"))
+        self.refresh_messages(key)
+
+    def refresh_messages(self, key):
         messages = self.model.messages.get(key, ())
         if self.snapshot is not None and key in self.model.flows:
             messages = self.snapshot

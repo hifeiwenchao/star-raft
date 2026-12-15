@@ -78,7 +78,7 @@ struct RequestLibraryBar: View {
           }.fixedSize()
           TextField("环境名称", text: $env).frame(width: 96)
           TextField("JSON，如 {\"baseUrl\":\"https://example.org\"}", text: $variables)
-          Button("保存环境") { library.environments[env] = variables }.disabled(env.isEmpty)
+          Button("保存环境") { library.environments[env] = variables }.disabled(env.isEmpty || (library.environments.count >= 50 && library.environments[env] == nil))
           Button("展开变量") {
             do {
               guard variables.utf8.count <= 65536 else { throw RequestDraft.DraftError("环境配置最多 64 KiB。") }
@@ -97,6 +97,7 @@ struct RequestLibraryBar: View {
                 next.headerText = try expand(next.headerText)
                 if next.mode == .text { next.bodyText = try expand(next.bodyText) }
               }
+              if let error = next.templateError { throw RequestDraft.DraftError(error) }
               _ = try next.makeDraft()
               fields = next
               message = "已展开，请核对目标地址和请求头。切换环境前请重新选择模板。"

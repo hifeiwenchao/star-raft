@@ -12,8 +12,21 @@ final class AppStore: ObservableObject {
   private let preferences: UserDefaults
   let certificateDirectory: URL
 
+  private var onlyMessagesPending = true
+  private var publishingMessages = false
   @Published private(set) var flows: [CaptureFlow] = [] {
     didSet {
+      // A frame cannot change the tree, HTTP status, methods or request marks.
+      if publishingMessages {
+        if filteredFlows.count == flows.count && search.isEmpty {
+          filteredFlows = flows
+        } else if search.lowercased().contains("topic:") || search.lowercased().contains("protocol:") {
+          updateFilter()
+        } else {
+          filteredFlows = filteredFlows.compactMap { flowStore.flow(id: $0.id) }
+        }
+        return
+      }
       let structure = flows.map { TreeIdentity(id: $0.id, url: $0.effectiveURL) }
       if structure != sessionTreeIdentity {
         sessionTreeIdentity = structure
@@ -242,6 +255,7 @@ final class AppStore: ObservableObject {
         self.captureLossMessage = "记录已达保留上限；\(self.flowStore.evictedOpenSocketCount) 个活跃连接被移除，\(self.flowStore.unretainedRequestCount) 条新请求未保留。被移除连接的后续消息无法显示，网络转发继续。"
       }
       self.sessionRevision &+= 1
+      self.onlyMessagesPending = self.onlyMessagesPending && event.type == "webSocketMessage"
       self.dirty = true
       self.scheduleRefresh()
     }
@@ -625,6 +639,7 @@ final class AppStore: ObservableObject {
     flows = []
     selectedID = nil
     dirty = false
+    onlyMessagesPending = true
     captureLossMessage = nil
     sessionRevision &+= 1
     savedRevision = sessionRevision
@@ -751,7 +766,10 @@ final class AppStore: ObservableObject {
       try? await Task.sleep(for: .milliseconds(100))
       guard !Task.isCancelled, let self else { return }
       if self.dirty {
+        self.publishingMessages = self.onlyMessagesPending
         self.flows = self.flowStore.flows
+        self.publishingMessages = false
+        self.onlyMessagesPending = true
         self.dirty = false
         if let id = self.selectedID, !self.flows.contains(where: { $0.id == id }) {
           self.selectedID = nil

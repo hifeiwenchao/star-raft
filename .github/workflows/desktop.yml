@@ -43,6 +43,8 @@ jobs:
           compression-level: 0
 
   macos:
+    outputs:
+      signing: ${{ steps.image.outputs.signing }}
     strategy:
       fail-fast: false
       matrix:
@@ -90,6 +92,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/v')
         run: ./scripts/build-dmg.sh
       - name: Build release image with configured signing identity
+        id: image
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           MAC_CERTIFICATE_BASE64: ${{ secrets.MAC_CERTIFICATE_BASE64 }}
@@ -100,9 +103,11 @@ jobs:
         run: |
           if [[ -n "$MAC_CERTIFICATE_BASE64$MAC_CERTIFICATE_PASSWORD$APPLE_ID$APPLE_TEAM_ID$APPLE_APP_PASSWORD" ]]; then
             bash scripts/sign-release.sh
+            echo 'signing=notarized' >> "$GITHUB_OUTPUT"
           else
             echo '::warning::No Developer ID configuration. Building ad hoc signed image.'
             ./scripts/build-dmg.sh
+            echo 'signing=adhoc' >> "$GITHUB_OUTPUT"
           fi
       - name: Stage native disk image
         if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
@@ -137,6 +142,9 @@ jobs:
       - name: Validate tag and generate release assets
         run: |
           python -m unittest scripts.test_release_manifest
+          if [[ '${{ needs.macos.outputs.signing }}' == 'adhoc' ]]; then
+            printf '\n- macOS 安装包使用临时签名，未经 Apple 公证。首次打开时 macOS 可能会拦截。\n' >> RELEASE_NOTES.md
+          fi
           python scripts/release_manifest.py "$GITHUB_REF_NAME" packages publish
           (cd publish && sha256sum -c checksums.txt)
       - name: Publish complete GitHub release

@@ -26,6 +26,10 @@ public final class FlowStore {
     positions[id].map { $0 - firstPosition }
   }
 
+  public func flow(id: String) -> CaptureFlow? {
+    index(of: id).map { flows[$0] }
+  }
+
   private func removeFlow(at index: Int) -> CaptureFlow {
     let removed = flows.remove(at: index)
     messageIDs.removeValue(forKey: removed.id)
@@ -132,8 +136,9 @@ public final class FlowStore {
         messageIDs[id, default: []].insert(message.id).inserted else { return }
       if flows[index].socketMessages == nil { flows[index].socketMessages = [] }
       flows[index].socketMessages?.append(message)
-      retainedSocketBytes += message.retainedBytes
-      socketBytesByFlow[id, default: 0] += message.retainedBytes
+      let bytes = message.retainedBytes
+      retainedSocketBytes += bytes
+      socketBytesByFlow[id, default: 0] += bytes
       enforceSocketBudget(at: index)
       return
     }
