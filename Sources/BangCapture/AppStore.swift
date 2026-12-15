@@ -76,6 +76,8 @@ final class AppStore: ObservableObject {
   @Published var statusFilter = "" { didSet { updateFilter() } }
   @Published var hostFilter = "" { didSet { updateFilter() } }
   @Published var state: EngineState = .stopped
+  @Published var mqttTarget = ""
+  @Published var mqttPort = 11883
   @Published var port: Int
   @Published var showConnection = false
   @Published var showProxySettings = false
@@ -373,6 +375,9 @@ final class AppStore: ObservableObject {
       notice = "请输入 1024–65535 之间的代理端口。"
       return
     }
+    let mqttMode: String?
+    do { mqttMode = try MQTTListener.mode(target: mqttTarget, port: mqttPort, proxyPort: port) }
+    catch { notice = error.localizedDescription; return }
     preferences.set(port, forKey: "proxyPort")
     preferences.set(enginePath, forKey: "enginePath")
     notice = nil
@@ -385,7 +390,7 @@ final class AppStore: ObservableObject {
     recentHandshakeErrors = []
     engine.start(
       port: port, executable: enginePath.isEmpty ? nil : enginePath,
-      confDirectory: certificateDirectory, proxySettingsFile: proxySettingsFile)
+      confDirectory: certificateDirectory, proxySettingsFile: proxySettingsFile, mqttMode: mqttMode)
   }
 
   func stop() {

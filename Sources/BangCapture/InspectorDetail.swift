@@ -14,7 +14,7 @@ struct FlowDetail: View {
           inspectorTab("消息", value: 2).help("WebSocket / MQTT messages")
         }
         Spacer(minLength: 8)
-        if flow.webSocket != nil || flow.socketDiagnostics != nil {
+        if flow.method != "MQTT" && (flow.webSocket != nil || flow.socketDiagnostics != nil) {
           Button("连接诊断") { showDiagnostics = true }
             .popover(isPresented: $showDiagnostics) { SocketDiagnosticsView(flow: flow) }
         }

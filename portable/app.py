@@ -89,6 +89,8 @@ class Desktop:
         self.flow_paths = {}
         self.message_items = {}
         self.active_flow = None
+        self.mqtt_target = tk.StringVar()
+        self.mqtt_port = tk.StringVar(value="11883")
         self.port = tk.StringVar(value="8080")
         self.lan = tk.BooleanVar(value=False)
         self.search = tk.StringVar()
@@ -170,6 +172,15 @@ class Desktop:
         self.lan_check.pack(side="left", padx=8)
         ttk.Button(bar, text="连接与证书", command=self.connection_help).pack(side="left")
         ttk.Button(bar, text="清空请求", command=self.clear).pack(side="right")
+        mqtt = ttk.Frame(self.root, padding=(8, 3))
+        mqtt.pack(fill='x')
+        ttk.Label(mqtt, text='原生 MQTT 上游（留空关闭）').pack(side='left')
+        self.target_entry = ttk.Entry(mqtt, textvariable=self.mqtt_target, width=32)
+        self.target_entry.pack(side='left')
+        ttk.Label(mqtt, text='  本机端口').pack(side='left')
+        self.listener_entry = ttk.Entry(mqtt, textvariable=self.mqtt_port, width=7)
+        self.listener_entry.pack(side='left')
+        ttk.Label(mqtt, text='  mqtt://主机:1883 或 mqtts://主机:8883').pack(side='left')
         footer = ttk.Frame(self.root, padding=(8, 4))
         footer.pack(side="bottom", fill="x")
         ttk.Label(footer, textvariable=self.indicator).pack(side="right")
@@ -233,6 +244,8 @@ class Desktop:
     def configure_state(self, state):
         self.state = state
         busy = state in ("starting", "running", "stopping")
+        for entry in (self.target_entry, self.listener_entry):
+            entry.configure(state="disabled" if busy else "normal")
         self.port_entry.configure(state="disabled" if busy else "normal")
         self.lan_check.configure(state="disabled" if busy else "normal")
         self.toggle.configure(text="停止抓包" if busy else "开始抓包",
@@ -244,7 +257,8 @@ class Desktop:
             threading.Thread(target=self.runtime.stop, daemon=True).start()
             return
         try:
-            self.runtime.start("0.0.0.0" if self.lan.get() else "127.0.0.1", int(self.port.get()))
+            extra = (self.mqtt_target.get(), int(self.mqtt_port.get())) if self.mqtt_target.get() else ()
+            self.runtime.start("0.0.0.0" if self.lan.get() else "127.0.0.1", int(self.port.get()), *extra)
             self.configure_state("starting")
         except (ValueError, RuntimeError, OSError) as error:
             self.configure_state("failed")

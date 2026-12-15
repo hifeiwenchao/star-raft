@@ -24,7 +24,7 @@ public enum EngineState: Equatable, Sendable {
 
   public init() {}
 
-  public func start(port: Int, executable: String? = nil, confDirectory: URL, proxySettingsFile: URL? = nil) {
+  public func start(port: Int, executable: String? = nil, confDirectory: URL, proxySettingsFile: URL? = nil, mqttMode: String? = nil) {
     guard process == nil else { return }
     session = UUID()
     let token = session
@@ -59,6 +59,7 @@ public enum EngineState: Equatable, Sendable {
         "connection_strategy=lazy", "-s", addon, "--listen-host", "0.0.0.0", "--listen-port",
         String(port), "--set", "confdir=\(confDirectory.path)",
       ]
+      if let mqttMode { p.arguments?.append(contentsOf: ["--mode", "regular", "--mode", mqttMode]) }
       var environment = ProcessInfo.processInfo.environment
       environment["PYTHONUNBUFFERED"] = "1"
       // The signed app bundle must remain read-only while the addon is imported.

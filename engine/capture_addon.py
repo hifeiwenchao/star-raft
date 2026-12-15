@@ -1195,6 +1195,56 @@ class CaptureAddon:
         reason = str(data.conn.error or "握手未完成")[:240]
         self.writer.submit({"type": "connectionDiagnostic", "message": f"{authority}:{port} · {stage} · {reason}"})
 
+    def tcp_start(self, flow):
+        mode = flow.client_conn.proxy_mode
+        if getattr(mode, 'scheme', None) not in ('tcp', 'tls') or not str(mode.full_spec).startswith('reverse:'):
+            return
+        host, port = mode.address
+        scheme = 'mqtts' if mode.scheme == 'tls' else 'mqtt'
+        address = f'[{host}]' if ':' in host else host
+        url = f'{scheme}://{address}:{port}/'
+        if not self.settings.get().records(url):
+            return
+        row = dict(id=flow.id, url=url, host=host, port=port, scheme=scheme, method='MQTT', path='/',
+                   httpVersion='TLS' if scheme == 'mqtts' else 'TCP', startedAt=time.time(), requestHeaders=[],
+                   responseHeaders=[], webSocket=dict(state='open', subprotocol='mqtt'))
+        flow.metadata['native_mqtt'] = row
+        if len(self.mqtt_decoders) < 16:
+            decoder = MQTTDecoder()
+            flow.metadata['capture_mqtt'] = decoder
+            self.mqtt_decoders[flow.id] = decoder
+        self.writer.submit({'type': 'request', 'flow': row})
+
+    def tcp_message(self, flow):
+        if 'native_mqtt' not in flow.metadata or not flow.messages:
+            return
+        message = flow.messages[-1]
+        flow.messages.clear()
+        data = message.content
+        decoder = flow.metadata.get('capture_mqtt')
+        packets = decoder.feed(data, message.from_client) if decoder else [{'packetType': 'LIMIT', 'error': 'MQTT decoder limit'}]
+        sequence = flow.metadata.get('capture_ws_sequence', 0) + 1
+        flow.metadata['capture_ws_sequence'] = sequence
+        item = dict(id=f'{flow.id}:{sequence}', timestamp=message.timestamp, fromClient=message.from_client,
+                    kind='binary', byteCount=len(data), truncated=len(data) > MAX_SOCKET_MESSAGE, mqtt=packets,
+                    base64=base64.b64encode(data[:MAX_SOCKET_MESSAGE]).decode('ascii'))
+        self.writer.submit(dict(type='webSocketMessage', flowID=flow.id, socketMessage=item))
+
+    def tcp_end(self, flow):
+        row = flow.metadata.pop('native_mqtt', None)
+        if row is None:
+            return
+        self.mqtt_decoders.pop(flow.id, None)
+        flow.metadata.pop('capture_mqtt', None)
+        ended = time.time()
+        final = dict(row, endedAt=ended, webSocket=dict(state='closed', subprotocol='mqtt', endedAt=ended))
+        if flow.error:
+            final['error'] = flow.error.msg
+        self.writer.submit(dict(type='update', flow=final))
+
+    def tcp_error(self, flow):
+        self.tcp_end(flow)
+
     def websocket_start(self, flow):
         protocol = flow.response.headers.get("sec-websocket-protocol", "").strip().lower()
         flow.metadata["capture_websocket"] = {"state": "open", "subprotocol": protocol or None}

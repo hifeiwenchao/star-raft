@@ -135,7 +135,7 @@ struct SocketMessagesView: View {
         .disabled(store.isSessionBusy || (messages.isEmpty && (flow.socketMessages ?? []).isEmpty && (flow.socketDroppedMessages ?? 0) == 0))
         .help("清空当前连接的全部消息，包括筛选隐藏的消息")
         Button("编辑并重发…") { resend = selected }
-          .disabled(store.state != .running || flow.webSocket?.state != "open" ||
+          .disabled(flow.method == "MQTT" || store.state != .running || flow.webSocket?.state != "open" ||
             selected?.fromClient != true || selected?.truncated != false)
         Button("导出消息 JSON…") { store.exportSocketMessages(flow, messages: filteredMessages) }
           .disabled(filtering || preparedKey != filterKey || filteredMessages.isEmpty || store.isExportingSocketMessages)

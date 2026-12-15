@@ -47,3 +47,11 @@ class RetentionTests(unittest.TestCase):
         model.keep_favorites()
         self.assertEqual(list(model.flows), ['saved'])
         self.assertEqual(model.bytes, 5)
+
+    def test_optional_reverse_listener(self):
+        from portable.runtime import mqtt_args
+        self.assertEqual(mqtt_args('', 11883, 8080), [])
+        self.assertEqual(mqtt_args('mqtts://example.org', 11883, 8080)[-1], 'reverse:tls://example.org:8883@127.0.0.1:11883')
+        for value in ['mqtt://localhost:11883', 'mqtt://a:0', 'mqtt://a:65536', 'mqtt://user@host', 'http://example.org', 'mqtt://a/path']:
+            with self.assertRaises(ValueError):
+                mqtt_args(value, 11883, 8080)

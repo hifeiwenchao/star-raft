@@ -3,12 +3,27 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import signal
 import subprocess
 import sys
 import threading
+
+
+def mqtt_args(target, listener, proxy_port):
+    if not target:
+        return []
+    match = re.fullmatch(r'(mqtts?)://([A-Za-z0-9.-]{1,253})(?::([0-9]{1,5}))?', target)
+    if not match or not 1024 <= listener <= 65535 or listener == proxy_port:
+        raise ValueError('请检查 MQTT 地址与本机端口，不能与 HTTP 代理端口相同。')
+    scheme, host, port = match.groups()
+    mode = 'tls' if scheme == 'mqtts' else 'tcp'
+    remote = int(port) if port else (8883 if mode == 'tls' else 1883)
+    if not 1 <= remote <= 65535 or (host.lower() in ('localhost', '127.0.0.1', '0.0.0.0') and remote in (listener, proxy_port)):
+        raise ValueError('请检查上游端口，不能转发回本地监听地址。')
+    return ['--mode', 'regular', '--mode', f'reverse:{mode}://{host}:{remote}@127.0.0.1:{listener}']
 
 
 def _certificate_directory():
@@ -78,7 +93,7 @@ class CaptureRuntime:
     def _state(self, state, message=""):
         self._callback({"type": "runtimeState", "state": state, "message": message})
 
-    def start(self, host, port):
+    def start(self, host, port, mqtt_target="", mqtt_port=11883):
         port = int(port)
         if not 1 <= port <= 65535 or not host.strip():
             raise ValueError("请填写监听地址及 1–65535 之间的端口。")
@@ -101,6 +116,7 @@ class CaptureRuntime:
                 str(executable), "-q", "--set", "flow_detail=0", "--set", "termlog_verbosity=error",
                 "--set", "connection_strategy=lazy", "-s", str(addon), "--listen-host", host,
                 "--listen-port", str(port), "--set", f"confdir={self._directory}",
+                *mqtt_args(mqtt_target, mqtt_port, port),
             ], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 start_new_session=os.name != "nt",
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), env=env)

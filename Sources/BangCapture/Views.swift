@@ -435,6 +435,15 @@ struct ConnectionView: View {
 
           }
           if target == 0 {
+          SectionBox(title: "原生 MQTT · 本机转发") {
+            HStack {
+              TextField("mqtt://主机:1883 或 mqtts://主机:8883", text: $store.mqttTarget)
+              Text("本机端口")
+              TextField("11883", value: $store.mqttPort, format: .number.grouping(.never)).frame(width: 76)
+            }.disabled(configurationLocked)
+            Text("停抓后填写上游地址，留空关闭。启动后将测试客户端连接到 localhost 和此端口。TLS 客户端需信任星舟 CA。仅本次运行生效。")
+              .font(.caption).foregroundStyle(.secondary)
+          }
           SectionBox(title: "本机 HTTP/HTTPS 抓包") {
             Toggle("抓取本机请求", isOn: Binding(
               get: { store.localCaptureEnabled }, set: { store.setLocalCapture($0) }
