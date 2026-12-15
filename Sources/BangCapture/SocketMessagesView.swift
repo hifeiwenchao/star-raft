@@ -9,6 +9,7 @@ struct SocketMessagesView: View {
   @EnvironmentObject private var store: AppStore
   let flow: CaptureFlow
   @State private var resend: SocketMessage?
+  @State private var comparison: MQTTComparisonSelection?
   @State private var reading = SocketMessagesReading()
   @State private var followLatest = false
   @State private var filteredMessages: [SocketMessage] = []
@@ -91,7 +92,8 @@ struct SocketMessagesView: View {
         .padding(.horizontal, 10).padding(.vertical, 5)
       Divider()
       VSplitView {
-        SocketMessageTable(rows: rows, selectedID: $selectedID, followLatest: $followLatest)
+        SocketMessageTable(rows: rows, selectedID: $selectedID, followLatest: $followLatest,
+          messages: messages, onCompare: { comparison = $0 })
           .frame(minHeight: 100)
           .overlay {
             if rows.isEmpty {
@@ -111,6 +113,7 @@ struct SocketMessagesView: View {
         .padding(.horizontal, 10).padding(.vertical, 5).frame(maxWidth: .infinity, alignment: .leading).background(.bar)
     }
     .sheet(item: $resend) { SocketResendEditor(flowID: flow.id, message: $0) }
+    .sheet(item: $comparison) { MQTTComparisonView(selection: $0) }
     .onChange(of: flow.id) { _, _ in
       reading.resume()
       selectedID = nil
@@ -275,6 +278,11 @@ private final class MessageClipView: NSClipView {
 
 private final class MessageTableView: NSTableView {
   private var clip: MessageClipView? { enclosingScrollView?.contentView as? MessageClipView }
+  var menuForRow: ((Int) -> NSMenu?)?
+
+  override func menu(for event: NSEvent) -> NSMenu? {
+    menuForRow?(row(at: convert(event.locationInWindow, from: nil)))
+  }
 
   override func mouseDown(with event: NSEvent) {
     if row(at: convert(event.locationInWindow, from: nil)) >= 0 {
@@ -310,6 +318,8 @@ private struct SocketMessageTable: NSViewRepresentable {
   let rows: [SocketMessageRow]
   @Binding var selectedID: String?
   @Binding var followLatest: Bool
+  let messages: [SocketMessage]
+  let onCompare: (MQTTComparisonSelection) -> Void
 
   func makeCoordinator() -> Coordinator { Coordinator(self) }
   func makeNSView(context: Context) -> NSScrollView {
@@ -319,6 +329,7 @@ private struct SocketMessageTable: NSViewRepresentable {
     scroll.hasVerticalScroller = true
     scroll.hasHorizontalScroller = true
     let table = MessageTableView()
+    table.menuForRow = { [weak coordinator = context.coordinator] index in coordinator?.menu(for: index) }
     table.delegate = context.coordinator
     table.dataSource = context.coordinator
     table.allowsEmptySelection = true
@@ -387,6 +398,26 @@ private struct SocketMessageTable: NSViewRepresentable {
     var wasFollowing = false
     var previousScrollY: CGFloat = 0
     init(_ parent: SocketMessageTable) { self.parent = parent }
+    func menu(for row: Int) -> NSMenu? {
+      guard rows.indices.contains(row),
+        let message = parent.messages.first(where: { $0.id == rows[row].id }),
+        let packets = message.mqtt else { return nil }
+      let menu = NSMenu()
+      let publishIndices = packets.indices.filter { packets[$0].packetType == "PUBLISH" }
+      for index in publishIndices {
+        let action = "对比同 Topic 的上一条消息…"
+        let title = publishIndices.count == 1 ? action : "包 \(index + 1) · \(InspectorPreview.text(packets[index].topic ?? "")) · \(action)"
+        let item = NSMenuItem(title: title, action: #selector(comparePublish(_:)), keyEquivalent: "")
+        item.target = self
+        item.representedObject = MQTTComparisonSelection(messages: parent.messages, current: message, packetIndex: index)
+        menu.addItem(item)
+      }
+      return menu.items.isEmpty ? nil : menu
+    }
+
+    @objc private func comparePublish(_ sender: NSMenuItem) {
+      if let selection = sender.representedObject as? MQTTComparisonSelection { parent.onCompare(selection) }
+    }
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
       guard rows.indices.contains(row), let id = tableColumn?.identifier.rawValue else { return nil }

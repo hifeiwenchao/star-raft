@@ -9,6 +9,7 @@ from tkinter import filedialog, messagebox, ttk
 from urllib.parse import urlsplit
 
 from portable.capture_model import CaptureModel, EventInbox
+from portable.mqtt_comparison import compare
 from portable.runtime import CaptureRuntime
 
 
@@ -144,6 +145,7 @@ class Desktop:
         scroll.pack(side="right", fill="y")
         self.socket_list.pack(fill="both", expand=True)
         self.socket_list.bind("<<TreeviewSelect>>", self.show_message)
+        self.socket_list.bind("<Button-3>", self.message_menu)
         frame, self.message_text = display_text(panes)
         panes.add(listing, weight=2)
         panes.add(frame, weight=1)
@@ -307,6 +309,68 @@ class Desktop:
         self.model.clear_messages(self.active_flow)
         self.refresh()
 
+    def message_menu(self, event):
+        mid = self.socket_list.identify_row(event.y)
+        msg = self.message_items.get(mid) or {}
+        publishes = [(i, p) for i, p in enumerate(msg.get('mqtt') or []) if p.get('packetType') == 'PUBLISH']
+        if not publishes:
+            return
+        self.socket_list.selection_set(mid)
+        snapshot = tuple(self.message_items.values())
+        menu = tk.Menu(self.root, tearoff=False)
+        for index, packet in publishes:
+            label = '对比同 Topic 的上一条消息…'
+            if len(publishes) > 1:
+                label += f" · #{index + 1} {packet.get('topic', '')[:60]}"
+            menu.add_command(label=label, command=lambda i=index: self.compare_publish(snapshot, mid, i))
+        # Release the snapshot when dismissed, after Tk has invoked the selected action.
+        menu.bind('<Unmap>', lambda _: menu.after_idle(menu.destroy))
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+
+    def compare_publish(self, messages, mid, index):
+        panel = tk.Toplevel(self.root)
+        panel.title('MQTT 消息对比')
+        panel.transient(self.root)
+        panel.geometry('730x460')
+        panel.grab_set()
+        panel.bind('<Escape>', lambda _: panel.destroy())
+        msg = next(item for item in messages if item['id'] == mid)
+        topic = msg['mqtt'][index].get('topic') or '（无 Topic）'
+        ttk.Label(panel, text=topic, padding=(8, 4)).pack(fill='x')
+        bar = ttk.Frame(panel, padding=(8, 4))
+        bar.pack(fill='x')
+        ttk.Label(bar, text='业务 ID 路径').pack(side='left')
+        path = ttk.Entry(bar, width=16)
+        path.pack(side='left', padx=4)
+        ttk.Label(bar, text='忽略字段（逗号分隔）').pack(side='left')
+        ignored = ttk.Entry(bar, width=20)
+        ignored.pack(side='left', padx=4)
+        frame, view = display_text(panel)
+        frame.pack(fill='both', expand=True)
+
+        def label(item, packet_index):
+            time = datetime.fromtimestamp(item['timestamp']).strftime('%H:%M:%S.%f')[:-3]
+            direction = '发送' if item.get('fromClient') else '接收'
+            return f'{time} {direction} #{packet_index + 1}'
+
+        def update(*_):
+            fields = {key.strip() for key in ignored.get().replace('，', ',').split(',') if key.strip()}
+            try:
+                base, j, text = compare(messages, mid, index, path.get(), fields)
+                text = f'基准  {label(base, j)}\n当前  {label(msg, index)}\n\n{text}'
+            except ValueError as error:
+                text = str(error)
+            # Tcl's encoder cannot display isolated UTF-16 surrogate escapes in JSON strings.
+            replace_text(view, preview(text.encode('utf-8', 'backslashreplace').decode()))
+
+        ttk.Button(bar, text='应用', command=update).pack(side='left')
+        panel.bind('<Return>', update)
+        update()
+        return panel
+
     def clear(self):
         self.inbox.clear()
         self.model.clear()
@@ -372,13 +436,21 @@ def main():
             root.update()
             if "ready" not in app.texts["响应"].get("1.0", "end"):
                 raise RuntimeError("响应未出现在界面中")
-            app.inbox.put({"type": "webSocketMessage", "flowID": "smoke", "socketMessage": {
-                "id": "message-1", "timestamp": 1, "mqtt": [{"packetType": "PUBLISH", "topic": "sample"}]}})
+            for score in (0, 1):
+                app.inbox.put({"type": "webSocketMessage", "flowID": "smoke", "socketMessage": {
+                    "id": f"message-{score}", "timestamp": score, "mqtt": [{"packetType": "PUBLISH",
+                    "topic": "sample", "payloadText": json.dumps({'score': score})}]}})
             app.poll()
             app.socket_list.selection_set("message-1")
             root.update()
             if "PUBLISH" not in app.message_text.get("1.0", "end"):
                 raise RuntimeError("无法查看 MQTT 消息")
+            panel = app.compare_publish(tuple(app.message_items.values()), 'message-1', 0)
+            view = next(child for frame in panel.winfo_children() for child in frame.winfo_children()
+                        if isinstance(child, tk.Text))
+            if '变更  $.score' not in view.get('1.0', 'end'):
+                raise RuntimeError('未展示 MQTT 消息之间的字段差异')
+            panel.destroy()
             app.clear_messages()
             if app.socket_list.get_children() or "smoke" not in app.model.flows:
                 raise RuntimeError("清空消息未保留当前请求")

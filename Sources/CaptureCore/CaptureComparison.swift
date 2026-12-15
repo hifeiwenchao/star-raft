@@ -11,6 +11,12 @@ public struct CaptureComparison: Sendable {
   public fileprivate(set) var limited = false
   public fileprivate(set) var incompleteBody = false
 
+  static func comparePayloads(_ left: CapturedBody, _ right: CapturedBody, ignoring keys: Set<String>) -> Self {
+    var writer = ComparisonWriter(ignoredKeys: keys)
+    writer.body("负载", left, right)
+    return writer.result
+  }
+
   public static func compare(_ left: CaptureFlow, _ right: CaptureFlow,
     ignoring keys: Set<String> = []) async -> Self {
     var writer = ComparisonWriter(ignoredKeys: keys)

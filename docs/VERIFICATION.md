@@ -278,3 +278,9 @@ Swift消息模型optional兼容旧会话，按flowID增量合并，普通snapsho
 - 在 Apple Silicon 构建并校验 arm64 与 x86_64 两份独立 DMG。Intel 版的 Swift 主程序、JavaScript 解密器、Python 解密器和 mitmdump 均含 x86_64 架构。
 - 在 Rosetta 中执行 Intel 包内组件，验证 AES、DES、临时 CA、HTTP/HTTPS、SSE、双向 WS/WSS 和 MQTT over WebSocket。此项验证运行在 Apple Silicon 上。
 - Swift 138 项、Python 引擎 64 项测试全部通过。可移植界面验证包含 HTTP 响应检查、MQTT 消息选择和按连接清空。目标平台的构建任务另外执行已打包桌面及代理的启动测试。
+
+## 2026-12-15 MQTT 消息对比
+
+- Swift 142 项和 Python 69 项测试通过。覆盖同一帧内多条 PUBLISH、交错的业务 ID、同 Topic 无历史消息、忽略时间戳，以及截断预览。
+- Apple Silicon 版完成应用打包及内置代理 HTTP 转发检查，Intel 版完成 x86_64 Release 编译。
+- 在本机用合成消息验证 macOS 右键菜单可选择同一帧中的第二个 PUBLISH 并显示其字段变化，控制报文无对比入口。Windows/Linux 共用 Tk 界面的消息对比冒烟测试在本机通过。

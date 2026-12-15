@@ -11,12 +11,12 @@
 | Windows x64 | 解压 StarRaft-windows-x64.zip，运行 StarRaft.exe。 |
 | Linux x86_64 | 解压 StarRaft-linux-x64.tar.gz，在图形桌面运行 StarRaft/StarRaft。构建基线为 Ubuntu 22.04。 |
 
-Windows 和 Linux 版提供请求树、搜索、请求与响应查看、WebSocket/MQTT 消息查看及清空、CA 证书导出。启动后可将浏览器或系统 HTTP/HTTPS 代理手动设为界面显示的本机端口。手机接入时启用「允许局域网设备连接」。两个平台的构建包可在 GitHub Actions 的桌面构建任务中获取。
+Windows 和 Linux 版提供请求树、搜索、请求与响应查看、WebSocket/MQTT 消息查看与清空、MQTT 发布消息对比、CA 证书导出。启动后可将浏览器或系统 HTTP/HTTPS 代理手动设为界面显示的本机端口。手机接入时启用「允许局域网设备连接」。两个平台的构建包可在 GitHub Actions 的桌面构建任务中获取。
 
 ## macOS 原生版主要功能
 
 - 域名 / URL 树形浏览，收藏与备注、跨请求正文搜索、请求对比及慢请求统计。
-- WebSocket 连接诊断、双向消息查看、客户端消息编辑重发与 MQTT over WebSocket 解析。
+- WebSocket 连接诊断、双向消息查看、客户端消息编辑重发与 MQTT over WebSocket 解析与发布消息对比。
 - 按环境切换映射、录制、Rewrite、断点与弱网规则，也可直接从响应创建 Mock。
 - 按域名或接口配置 Python / JavaScript 解密脚本，在响应详情中切换原文与明文。
 - 复制 cURL、保存正文、导出 HAR，以及保存 / 打开 `.starraft` 会话。

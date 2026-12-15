@@ -44,6 +44,13 @@ class MQTTTests(unittest.TestCase):
                          {"packetType": "SUBSCRIBE", "packetID": 9, "topics": ["a/#"]})
         self.assertEqual(decoder.feed(packet(0x90, b"\0\x09\0\1"), False)[0]["packetID"], 9)
 
+    def test_publish_retains_both_truncation_warnings(self):
+        topic = b"t" * 513
+        body = len(topic).to_bytes(2, "big") + topic + b"p" * 4097
+        result = addon.MQTTDecoder().feed(packet(0x30, body), False)[0]
+        self.assertIn("topic preview truncated", result["error"])
+        self.assertIn("payload preview truncated", result["error"])
+
     def test_oversize_packet_skipped_without_losing_next_boundary(self):
         decoder = addon.MQTTDecoder(maximum=64)
         content = packet(0x30, b"x" * 100) + packet(0xC0)

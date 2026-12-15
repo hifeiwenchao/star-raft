@@ -148,7 +148,7 @@ class MQTTDecoder:
             topic, position = self.string(data, 0)
             result.update(topic=topic.encode("utf-8")[:512].decode("utf-8", errors="ignore"), qos=qos)
             if len(topic.encode("utf-8")) > 512:
-                result["error"] = "MQTT topic preview truncated to 512 characters"
+                result["error"] = "MQTT topic preview truncated to 512 bytes"
             if qos:
                 if position + 2 > len(data):
                     raise ValueError("Missing MQTT packet ID")
@@ -162,7 +162,8 @@ class MQTTDecoder:
             except UnicodeDecodeError:
                 result["payloadBase64"] = base64.b64encode(payload).decode("ascii")
             if len(data) - position > 4096:
-                result["error"] = "MQTT payload preview truncated to 4096 bytes"
+                warning = "MQTT payload preview truncated to 4096 bytes"
+                result["error"] = f"{result['error']}; {warning}" if "error" in result else warning
         elif kind in (8, 10):
             if len(data) < 2:
                 raise ValueError("Missing MQTT packet ID")
