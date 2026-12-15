@@ -88,7 +88,7 @@ def differences(before, after, ignored, path="$"):
         yield f"变更  {path}\n  − {render(before)}\n  + {render(after)}"
 
 
-def compare(messages, message_id, index, id_path="", ignored=()):
+def compare(messages, message_id, index, id_path="", ignored=(), baseline=None):
     """Return the baseline (message, packet index) and readable field differences."""
     end = next((i for i, msg in enumerate(messages) if msg['id'] == message_id), None)
     if end is None or not 0 <= index < len(messages[end].get('mqtt', [])):
@@ -99,6 +99,12 @@ def compare(messages, message_id, index, id_path="", ignored=()):
         raise ValueError("这条消息缺少完整的 Topic 或可对比的 PUBLISH 负载。")
     path = id_path.strip().split('.') if id_path.strip() else []
     current_json = json_value(current)
+    if baseline is not None:
+        message, j = baseline
+        prior = message['mqtt'][j]
+        if comparable_topic(prior) is None or (message['id'] == message_id and j == index):
+            raise ValueError('请选择另一条可对比的 PUBLISH 报文。')
+        return message, j, describe(prior, current, json_value(prior), current_json, set(ignored))
     current_id = identifier(current_json, path) if path else None
     if path and ('' in path or current_id is MISSING):
         raise ValueError("当前负载中找不到指定的业务 ID，请检查字段路径。")

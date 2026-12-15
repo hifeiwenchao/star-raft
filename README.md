@@ -40,7 +40,7 @@ macOS 在「星舟 → 检查更新」中操作，Windows 和 Linux 在「帮助
 
 ## 开发与构建
 
-Windows 和 Linux 可用带 Tk 的 Python 3.12 环境安装 mitmproxy 12.3.1 后执行 `python -m portable.app`。在目标系统运行 `python scripts/build-portable.py` 可构建独立分发包，需要 PyInstaller 6.16.0，Linux 无图形环境时还需要 Xvfb 和 xauth。
+Windows 和 Linux 可用带 Tk 的 Python 3.12 环境安装 mitmproxy 12.3.1 和 pycryptodome 3.23.0 后执行 `python -m portable.app`。在目标系统运行 `python scripts/build-portable.py` 可构建独立分发包，需要 PyInstaller 6.16.0，Linux 无图形环境时还需要 Xvfb 和 xauth。
 
 macOS 原生版需要 Xcode / Swift 5.9+ 和 Conda。在项目根目录执行：
 
@@ -98,3 +98,5 @@ macOS「抓包」菜单可加密保存 `.starraft`，或单独保存收藏、保
 原生连接按 TCP 数据块展示，分片和合并报文由 MQTT 解码器重组。完整原始数据可能包含认证信息，连接不支持 WebSocket 重发。原生和 WebSocket 共用 16 个并发 MQTT 解码器，超限时仅展示原始数据。
 
 「抓包 → 自动恢复」可以设定恢复有效期。可选每隔至少 5 分钟归档发生变化的明文恢复快照，保留最近五份。已有归档不受会话密码保护，敏感调试前可用「清理本机历史和归档」删除。状态栏显示最近一个完整自然秒接收和发出的 MQTT 报文总数。`is:mock`、`is:rewrite` 和 `is:breakpoint` 分别筛选本地映射、改写和断点记录。
+
+Windows/Linux 可用「文件」菜单打开、保存或加密保存 `.starraft`。打开前需停止抓包。消息页右键可指定 PUBLISH 基准，跨 Topic 对比。文件菜单按当前筛选导出 JSON 或 CSV，导出单位为完整消息帧，可能包含同一帧的其他报文。请只打开可信会话文件。

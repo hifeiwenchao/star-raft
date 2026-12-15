@@ -97,6 +97,7 @@ class CaptureModel:
         self.bytes = 0
         self.lost_connections = self.evictions = self.dropped = 0
         self.favorites = set()
+        self.drops = {}
 
     def keep_favorites(self):
         for key in list(self.flows):
@@ -107,6 +108,7 @@ class CaptureModel:
 
     def clear_messages(self, key):
         self.bytes -= self.message_sizes.pop(key, 0)
+        self.drops.pop(key, None)
         self.messages.pop(key, None)
 
     def apply(self, event, size):
@@ -124,6 +126,7 @@ class CaptureModel:
             self.bytes += size
             while queue and (len(queue) > self.max_messages or total > self.per_flow):
                 self.dropped += 1
+                self.drops[key] = self.drops.get(key, 0) + 1
                 _, removed = queue.popleft()
                 total -= removed
                 self.bytes -= removed

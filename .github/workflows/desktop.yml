@@ -32,7 +32,7 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update -qq && sudo apt-get install -y xvfb xauth
       - name: Install build tools
-        run: python -m pip install pyinstaller==6.16.0
+        run: python -m pip install pyinstaller==6.16.0 pycryptodome==3.23.0
       - name: Build and exercise packaged desktop and proxy
         run: python scripts/build-portable.py
       - uses: actions/upload-artifact@v6
@@ -82,6 +82,8 @@ jobs:
         run: |
           conda run -n star-raft python scripts/integration_mqtt.py
           conda run -n star-raft python scripts/integration_socket.py
+      - name: Verify session interoperability
+        run: conda run -n star-raft bash engine/tests/run-session-interop.sh
       - name: Test release manifest
         run: conda run -n star-raft python -m unittest scripts.test_release_manifest
       - name: Build and verify native disk image

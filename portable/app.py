@@ -1,5 +1,10 @@
 """Star-Raft desktop client for Windows and Linux."""
+import csv
+import io
 import json
+from pathlib import Path
+from tkinter import simpledialog
+from portable import session
 import shutil
 import sys
 import threading
@@ -102,9 +107,91 @@ class Desktop:
         self.rebuild_timer = None
         self.build()
         self.updates = UpdateMenu(root, self.runtime.certificate_path.parent.parent)
+        bar = root.nametowidget(str(root.cget('menu')))
+        file_menu = tk.Menu(bar, tearoff=False)
+        file_menu.add_command(label='打开会话…', command=self.open_session)
+        file_menu.add_command(label='保存会话…', command=self.save_session)
+        file_menu.add_command(label='加密保存会话…', command=lambda: self.save_session(True))
+        file_menu.add_command(label='导出当前消息 JSON…', command=self.export_messages)
+        file_menu.add_command(label='导出当前消息 CSV…', command=lambda: self.export_messages(True))
+        bar.insert_cascade(0, label='文件', menu=file_menu)
+        self.protected = False
+        self.baseline = None
+        root.bind('<Control-s>', lambda _: self.save_session())
+        root.bind('<Control-o>', lambda _: self.open_session())
         self.configure_state("stopped")
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.after(40, self.poll)
+
+    def save_session(self, protect=False):
+        if not self.model.flows:
+            return
+        password = None
+        if protect or self.protected:
+            password = simpledialog.askstring('会话密码', '至少 8 个字符，遗失后无法找回。', show='*', parent=self.root)
+            if password is None:
+                return
+            if len(password) < 8 or password != simpledialog.askstring('确认密码', '再次输入密码', show='*', parent=self.root):
+                self.status.set('请检查密码长度及两次输入是否一致。')
+                return
+        path = filedialog.asksaveasfilename(parent=self.root, title='保存会话（可能包含凭证）', defaultextension='.starraft')
+        if not path:
+            return
+        try:
+            session.write(path, session.encode(self.model, password))
+            self.protected = bool(password)
+            self.status.set('已保存会话')
+        except (OSError, ValueError, TypeError) as error:
+            messagebox.showerror('保存失败', str(error), parent=self.root)
+
+    def open_session(self):
+        if self.state not in ('stopped', 'failed'):
+            self.status.set('请先停止抓包再打开会话。')
+            return
+        path = filedialog.askopenfilename(parent=self.root, filetypes=[('Star-Raft', '*.starraft')])
+        if not path:
+            return
+        if self.model.flows and not messagebox.askokcancel('替换会话', '当前记录将被替换，是否继续？', parent=self.root):
+            return
+        try:
+            with Path(path).open('rb') as handle:
+                data = handle.read(session.LIMIT + len(session.MAGIC) + 45)
+            protected = data.startswith(session.MAGIC)
+            password = simpledialog.askstring('会话密码', '请输入密码', show='*', parent=self.root) if protected else None
+            if protected and password is None:
+                return
+            restored = session.decode(data, password)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError) as error:
+            messagebox.showerror('打开失败', str(error), parent=self.root)
+            return
+        self.clear()
+        self.protected = protected
+        self.model = restored
+        self.search.set('')
+        self.status.set('已打开会话，清空全部后恢复原容量设置。')
+
+    def export_messages(self, as_csv=False):
+        if not self.message_items:
+            return
+        path = filedialog.asksaveasfilename(parent=self.root, title='导出匹配的完整消息帧（可能含凭证）',
+                                           defaultextension='.csv' if as_csv else '.json')
+        if not path:
+            return
+        try:
+            items = list(self.message_items.values())
+            if as_csv:
+                buffer = io.StringIO(newline='')
+                writer = csv.writer(buffer)
+                writer.writerow(['timestamp', 'direction', 'message'])
+                for msg in items:
+                    writer.writerow([msg['timestamp'], 'out' if msg['fromClient'] else 'in', json.dumps(msg, ensure_ascii=False)])
+                content = buffer.getvalue()
+            else:
+                content = json.dumps(items, ensure_ascii=False, indent=2)
+            session.write(path, content.encode('utf-8'))
+            self.status.set(f'已导出 {len(items)} 个消息帧')
+        except (OSError, ValueError) as error:
+            messagebox.showerror('导出失败', str(error), parent=self.root)
 
     def make_model(self):
         try:
@@ -364,6 +451,7 @@ class Desktop:
         if self.active_flow != (row[0] if row else None):
             self.paused.set(False)
             self.snapshot = None
+            self.baseline = None
         self.active_flow = row[0] if row else None
         self.refresh()
 
@@ -384,7 +472,7 @@ class Desktop:
                   ("状态码", "statusCode"), ("状态", "reason"), ("错误", "error"))
         overview = "\n\n".join(f"{label}   {preview(str(flow[k]))}" for label, k in fields if flow.get(k))
         if flow.get("webSocket"):
-            overview += "\n\nWebSocket   " + str(flow["webSocket"].get("state", ""))
+            overview += "\n\n连接状态   " + str(flow["webSocket"].get("state", ""))
         replace_text(self.texts["概览"], overview or "选择左侧请求查看详情")
         replace_text(self.texts["请求"], show_side(flow, "request"))
         replace_text(self.texts["响应"], show_side(flow, "response"))
@@ -427,6 +515,7 @@ class Desktop:
     def clear_messages(self):
         self.snapshot = None
         self.paused.set(False)
+        self.baseline = None
         self.inbox.clear_messages(self.active_flow)
         self.model.clear_messages(self.active_flow)
         self.refresh()
@@ -445,6 +534,10 @@ class Desktop:
             if len(publishes) > 1:
                 label += f" · #{index + 1} {packet.get('topic', '')[:60]}"
             menu.add_command(label=label, command=lambda i=index: self.compare_publish(snapshot, mid, i))
+            menu.add_command(label=f'将第 {index+1} 个报文设为基准', command=lambda i=index: self.set_baseline(msg, i))
+            if self.baseline and self.baseline[0] == self.active_flow:
+                menu.add_command(label=f'用第 {index+1} 个报文对比基准…',
+                                 command=lambda i=index: self.compare_publish(snapshot, mid, i, self.baseline[1:]))
         # Release the snapshot when dismissed, after Tk has invoked the selected action.
         menu.bind('<Unmap>', lambda _: menu.after_idle(menu.destroy))
         try:
@@ -452,7 +545,11 @@ class Desktop:
         finally:
             menu.grab_release()
 
-    def compare_publish(self, messages, mid, index):
+    def set_baseline(self, msg, index):
+        self.baseline = (self.active_flow, msg, index)
+        self.status.set('已设置基准，请右键选择另一条发布报文。')
+
+    def compare_publish(self, messages, mid, index, baseline=None):
         panel = tk.Toplevel(self.root)
         panel.title('MQTT 消息对比')
         panel.transient(self.root)
@@ -467,6 +564,8 @@ class Desktop:
         ttk.Label(bar, text='业务 ID 路径').pack(side='left')
         path = ttk.Entry(bar, width=16)
         path.pack(side='left', padx=4)
+        if baseline:
+            path.configure(state='disabled')
         ttk.Label(bar, text='忽略字段（逗号分隔）').pack(side='left')
         ignored = ttk.Entry(bar, width=20)
         ignored.pack(side='left', padx=4)
@@ -481,7 +580,7 @@ class Desktop:
         def update(*_):
             fields = {key.strip() for key in ignored.get().replace('，', ',').split(',') if key.strip()}
             try:
-                base, j, text = compare(messages, mid, index, path.get(), fields)
+                base, j, text = compare(messages, mid, index, path.get(), fields, baseline)
                 text = f'基准  {label(base, j)}\n当前  {label(msg, index)}\n\n{text}'
             except ValueError as error:
                 text = str(error)
@@ -494,6 +593,8 @@ class Desktop:
         return panel
 
     def clear(self):
+        self.protected = False
+        self.baseline = None
         self.inbox.clear()
         self.model = self.make_model()
         self.snapshot = None
@@ -553,6 +654,8 @@ def main():
     if sys.argv[1:] == ["--ui-smoke-test"]:
         try:
             root.update_idletasks()
+            if session.unseal(session.seal(b'star-raft', 'smoke-test'), 'smoke-test') != b'star-raft':
+                raise RuntimeError('会话加密自检失败')
             flow = {"id": "smoke", "url": "https://example.test/v1/items", "method": "GET",
                     "responseBody": {"text": "ready", "byteCount": 5}}
             app.inbox.put({"type": "request", "flow": flow})
