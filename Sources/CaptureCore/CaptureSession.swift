@@ -62,7 +62,7 @@ public enum CaptureSessionCodec {
       var messageIDs = Set<String>()
       var flowSocketBytes = 0
       for message in flow.socketMessages ?? [] {
-        guard !message.id.isEmpty, message.id.utf8.count <= 1024, messageIDs.insert(message.id).inserted,
+        guard (message.annotation?.note.utf8.count ?? 0) <= CaptureAnnotation.maximumNoteBytes, !message.id.isEmpty, message.id.utf8.count <= 1024, messageIDs.insert(message.id).inserted,
           validTime(message.timestamp), ["text", "binary"].contains(message.kind), message.byteCount >= 0,
           message.text == nil || message.base64 == nil,
           message.base64.map({ Data(base64Encoded: $0) != nil }) ?? true,

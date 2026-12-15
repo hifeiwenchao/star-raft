@@ -26,6 +26,18 @@ struct MQTTWorkbench: View {
     }
   }
   let messages: [SocketMessage]
+  let flowID: String
+  @EnvironmentObject var store: AppStore
+  @State private var edits: [String: CaptureAnnotation] = [:]
+  @State private var favorites = false
+  @State private var grouping = ""
+  @State private var grouped: [String: Int] = [:]
+  @State private var groupKeys: [Int: String] = [:]
+  @State private var chosenGroup = ""
+  @State private var note = ""
+  private func mark(_ row: Entry) -> CaptureAnnotation {
+    edits[row.message.id] ?? row.message.annotation ?? CaptureAnnotation()
+  }
   @Environment(\.dismiss) var dismiss
   @State private var rows: [Entry] = []
   @State private var tree: [Branch] = []
@@ -39,6 +51,7 @@ struct MQTTWorkbench: View {
   @State private var warning = ""
   private var filtered: [Entry] {
     rows.filter { row in
+      (!favorites || mark(row).isFavorite) && (chosenGroup.isEmpty || groupKeys[row.id] == chosenGroup) &&
       (!onlyPublish || row.value.packetType == "PUBLISH") &&
       (!hidePing || !row.value.packetType.hasPrefix("PING")) &&
       (topic.isEmpty || CaptureQuery.matchesTopic(row.topic, filter: topic))
@@ -62,6 +75,16 @@ struct MQTTWorkbench: View {
         Toggle("仅 PUBLISH", isOn: $onlyPublish)
         Toggle("隐藏心跳", isOn: $hidePing)
       }
+      HStack {
+        TextField("按业务 ID 聚合，如 data.id", text: $grouping)
+        Menu(chosenGroup.isEmpty ? "全部业务 ID" : String(chosenGroup.prefix(40))) {
+          Button("全部") { chosenGroup = "" }
+          ForEach(grouped.keys.sorted().prefix(300), id: \.self) { key in
+            Button("\(key) (\(grouped[key] ?? 0))") { chosenGroup = key }
+          }
+        }.frame(maxWidth: 260).help("显示前 300 个业务 ID")
+        Toggle("仅收藏", isOn: $favorites)
+      }
       HSplitView {
         List {
           Button("全部 Topic") { topic = "" }
@@ -71,7 +94,7 @@ struct MQTTWorkbench: View {
           }
         }.frame(minWidth: 160, idealWidth: 220)
         Table(visible, selection: $selected) {
-          TableColumn("序号") { row in Text("\(row.id + 1)") }.width(48)
+          TableColumn("序号") { row in Text((mark(row).isFavorite ? "★ " : "") + String(row.id + 1)) }.width(64)
           TableColumn("时间") { row in Text(Date(timeIntervalSince1970: row.message.timestamp), format: .dateTime.hour().minute().second().secondFraction(.fractional(3))) }.width(112)
           TableColumn("报文") { row in Text((row.message.fromClient ? "↑ " : "↓ ") + row.value.packetType) }.width(110)
           TableColumn("Topic", value: \.topic)
@@ -80,6 +103,7 @@ struct MQTTWorkbench: View {
           }
         }.frame(minWidth: 540)
       }
+      if choices.count == 1, let row = choices.first { annotationBar(row).id(row.message.id) }
       HStack {
         Text(warning.isEmpty ? "按住 ⌘ 选择任意两条 PUBLISH，以较早一条为基准。" : warning).font(.caption)
         Spacer()
@@ -90,6 +114,7 @@ struct MQTTWorkbench: View {
         }.disabled(choices.count != 2 || choices.contains { $0.value.packetType != "PUBLISH" })
       }
     }.padding().frame(minWidth: 840, idealWidth: 1000, minHeight: 490)
+    .task(id: "\(rows.count):\(grouping)") { await groupByID() }
     .sheet(item: $comparison) { MQTTComparisonView(selection: $0) }
     .task {
       let snapshot = messages
@@ -120,6 +145,42 @@ struct MQTTWorkbench: View {
       let values = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
       if !Task.isCancelled { history = values }
     }
+  }
+
+  private func groupByID() async {
+    chosenGroup = ""; grouped = [:]; groupKeys = [:]
+    let path = grouping, entries = rows
+    guard !path.isEmpty else { return }
+    do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+    let worker = Task.detached {
+      var keys: [Int: String] = [:]
+      for row in entries {
+        if Task.isCancelled { break }
+        if let text = row.value.payloadText, let key = CaptureQuery.field(text, path: path), key.utf8.count <= 256 { keys[row.id] = key }
+      }
+      return keys
+    }
+    let keys = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+    guard !Task.isCancelled else { return }
+    groupKeys = keys
+    grouped = keys.values.reduce(into: [:]) { $0[$1, default: 0] += 1 }
+  }
+
+  private func annotationBar(_ row: Entry) -> some View {
+    HStack {
+      Button(mark(row).isFavorite ? "取消收藏" : "收藏消息") { saveMark(row, toggle: true) }
+      TextField("本条消息备注（同一帧共享）", text: $note)
+      Button("保存备注") { saveMark(row, toggle: false) }.disabled(note.utf8.count > CaptureAnnotation.maximumNoteBytes)
+    }.onAppear { note = mark(row).note }
+  }
+
+  private func saveMark(_ row: Entry, toggle: Bool) {
+    var value = mark(row)
+    if toggle { value.isFavorite.toggle() } else { value.note = note }
+    if store.markMessage(row.message.id, flowID: flowID, annotation: value) {
+      edits[row.message.id] = value
+      warning = "已更新消息标记，保存会话后可恢复。"
+    } else { warning = "消息已移出列表、会话忙或剩余容量不足。" }
   }
 
   private func export(_ entries: [Entry], csv: Bool) {

@@ -103,6 +103,18 @@ public final class FlowStore {
     return true
   }
 
+  public func markMessage(_ id: String, in flowID: String, with annotation: CaptureAnnotation) -> Bool {
+    guard let i = index(of: flowID), let j = flows[i].socketMessages?.firstIndex(where: { $0.id == id }),
+      let original = flows[i].socketMessages?[j], annotation.note.utf8.count <= CaptureAnnotation.maximumNoteBytes else { return false }
+    let delta = annotation.note.utf8.count - (original.annotation?.note.utf8.count ?? 0)
+    guard retainedSocketBytes + delta <= maxRetainedSocketBytes,
+      (socketBytesByFlow[flowID] ?? 0) + delta <= maxSocketBytesPerFlow else { return false }
+    flows[i].socketMessages?[j].annotation = annotation.isEmpty ? nil : annotation
+    retainedSocketBytes += delta
+    socketBytesByFlow[flowID, default: 0] += delta
+    return true
+  }
+
   /// Stops representing a persisted or interrupted connection as live. This does
   /// not claim a protocol close frame was received, so closeCode remains nil.
   public func finishOpenSockets(at timestamp: Double = Date().timeIntervalSince1970, reason: String) {

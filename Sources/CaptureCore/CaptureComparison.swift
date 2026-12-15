@@ -142,6 +142,18 @@ private struct ComparisonWriter {
     return true
   }
 
+  private func indexed(_ array: [Any]) -> [String: Any]? {
+    var entries: [String: Any] = [:]
+    for element in array {
+      guard let id = (element as? [String: Any])?["id"], id is String || id is NSNumber,
+        let data = try? JSONSerialization.data(withJSONObject: id, options: .fragmentsAllowed) else { return nil }
+      let key = String(decoding: data, as: UTF8.self)
+      guard entries[key] == nil else { return nil }
+      entries[key] = element
+    }
+    return entries
+  }
+
   mutating func json(_ path: String, _ a: Any?, _ b: Any?, depth: Int) {
     guard !Task.isCancelled, !result.limited else { return }
     visitedJSON += 1
@@ -153,6 +165,13 @@ private struct ComparisonWriter {
         if result.limited || Task.isCancelled { break }
       }
     } else if let lhs = a as? [Any], let rhs = b as? [Any] {
+      if !ignoredKeys.contains("id"), let left = indexed(lhs), let right = indexed(rhs) {
+        for key in Set(left.keys).union(right.keys).sorted() {
+          json(path + "[id=" + key + "]", left[key], right[key], depth: depth + 1)
+          if result.limited || Task.isCancelled { break }
+        }
+        return
+      }
       for i in 0..<max(lhs.count, rhs.count) {
         json(path + "/\(i)", i < lhs.count ? lhs[i] : nil, i < rhs.count ? rhs[i] : nil, depth: depth + 1)
         if result.limited || Task.isCancelled { break }

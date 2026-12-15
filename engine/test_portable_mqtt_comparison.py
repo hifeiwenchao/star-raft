@@ -8,6 +8,13 @@ def publish(text, topic='sport', **extra):
 
 
 class PortableMQTTComparisonTests(unittest.TestCase):
+    def test_reordered_arrays(self):
+        items = [{'id': 'a', 'mqtt': [publish('[{"id":1,"v":0},{"id":2,"v":3}]')]},
+                 {'id': 'b', 'mqtt': [publish('[{"id":2,"v":3},{"id":1,"v":1}]')]}]
+        _, _, diff = compare(items, 'b', 0)
+        self.assertIn('$[id=1].v', diff)
+        self.assertEqual(diff.count('变更'), 1)
+
     def test_previous_packet_can_share_frame_and_directions(self):
         frames = [{'id': 'old', 'mqtt': [publish('{"score":0}')]},
                   {'id': 'now', 'mqtt': [publish('{"score":1}'), publish('other', topic='news'),

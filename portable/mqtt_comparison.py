@@ -66,6 +66,21 @@ def differences(before, after, ignored, path="$"):
             field = '.' + key if key.isidentifier() else '[' + json.dumps(key, ensure_ascii=False) + ']'
             yield from differences(before.get(key, MISSING), after.get(key, MISSING), ignored, path + field)
     elif isinstance(before, list) and isinstance(after, list):
+        def by_id(items):
+            result = {}
+            for item in items:
+                if not isinstance(item, dict) or not isinstance(item.get('id'), (str, int, Decimal)):
+                    return None
+                label = json.dumps(item['id'], ensure_ascii=False) if isinstance(item['id'], str) else str(item['id'])
+                if label in result:
+                    return None
+                result[label] = item
+            return result
+        left, right = by_id(before), by_id(after)
+        if 'id' not in ignored and left is not None and right is not None:
+            for label in sorted(left.keys() | right.keys()):
+                yield from differences(left.get(label, MISSING), right.get(label, MISSING), ignored, f'{path}[id={label}]')
+            return
         for i in range(max(len(before), len(after))):
             yield from differences(before[i] if i < len(before) else MISSING,
                                    after[i] if i < len(after) else MISSING, ignored, f"{path}[{i}]")

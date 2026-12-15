@@ -43,6 +43,7 @@ public struct SocketMessage: Codable, Hashable, Sendable, Identifiable {
   public var byteCount: Int
   public var truncated: Bool
   public var mqtt: [MQTTPacket]?
+  public var annotation: CaptureAnnotation?
   public init(id: String, timestamp: Double, fromClient: Bool, kind: String, text: String? = nil,
     base64: String? = nil, byteCount: Int, truncated: Bool, mqtt: [MQTTPacket]? = nil) {
     self.id = id; self.timestamp = timestamp; self.fromClient = fromClient; self.kind = kind
@@ -50,6 +51,7 @@ public struct SocketMessage: Codable, Hashable, Sendable, Identifiable {
   }
   public var retainedBytes: Int {
     var bytes = 64 + id.utf8.count + kind.utf8.count
+    bytes += annotation?.note.utf8.count ?? 0
     bytes += text?.utf8.count ?? 0
     bytes += base64?.utf8.count ?? 0
     for packet in mqtt ?? [] { bytes += packet.retainedBytes }

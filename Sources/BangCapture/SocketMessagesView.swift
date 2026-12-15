@@ -41,7 +41,7 @@ struct SocketMessagesView: View {
         .font(.system(size: 10)).foregroundStyle(.secondary)
         .padding(.horizontal, 10).padding(.vertical, 5).frame(maxWidth: .infinity, alignment: .leading).background(.bar)
     }
-    .sheet(item: $workbench) { MQTTWorkbench(messages: $0.messages) }
+    .sheet(item: $workbench) { MQTTWorkbench(messages: $0.messages, flowID: flow.id) }
     .sheet(item: $resend) { SocketResendEditor(flowID: flow.id, message: $0) }
     .sheet(item: $comparison) { MQTTComparisonView(selection: $0) }
     .onChange(of: flow.id) { _, _ in
@@ -371,6 +371,8 @@ private struct SocketMessageTable: NSViewRepresentable {
       column.title = title; column.width = width; column.minWidth = 40
       table.addTableColumn(column)
     }
+    table.autosaveName = "StarRaft.MessageColumns"
+    table.autosaveTableColumns = true
     scroll.documentView = table
     context.coordinator.observe(scroll)
     return scroll

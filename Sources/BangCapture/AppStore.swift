@@ -609,6 +609,14 @@ final class AppStore: ObservableObject {
     sessionFileURL = nil
   }
 
+  func markMessage(_ id: String, flowID: String, annotation: CaptureAnnotation) -> Bool {
+    guard !isSessionBusy, !isPreparingToQuit, flowStore.markMessage(id, in: flowID, with: annotation) else { return false }
+    sessionRevision &+= 1
+    flows = flowStore.flows
+    scheduleRecoverySnapshot()
+    return true
+  }
+
   func clearSocketMessages(for id: String) {
     guard !isPreparingToQuit, !isSessionBusy, flowStore.clearSocketMessages(for: id) else { return }
     sessionRevision &+= 1
