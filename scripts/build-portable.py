@@ -80,6 +80,7 @@ def build():
         ], check=True, cwd=ROOT)
         folder = stage / "out" / "StarRaft"
         internal = folder / "_internal"
+        shutil.copy2(ROOT / "VERSION", internal)
         engine = internal / "engine"
         bundle_engine(system, engine)
         shutil.copy2(ROOT / "engine" / "capture_addon.py", engine)

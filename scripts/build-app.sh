@@ -24,6 +24,10 @@ else
   codesign --force --sign - "$STAGED_APP/Contents/MacOS/star-raft-js"
 fi
 cp packaging/Info.plist "$STAGED_APP/Contents/Info.plist"
+release_version=$(<VERSION)
+[[ "$release_version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "Invalid VERSION" >&2; exit 1; }
+plutil -insert CFBundleShortVersionString -string "$release_version" "$STAGED_APP/Contents/Info.plist"
+plutil -insert CFBundleVersion -string "$release_version" "$STAGED_APP/Contents/Info.plist"
 if [ -f packaging/AppIcon.icns ]; then cp packaging/AppIcon.icns "$STAGED_APP/Contents/Resources/AppIcon.icns"; fi
 ./scripts/bundle-engine.sh "$STAGED_APP/Contents/Helpers/mitmproxy.app"
 ./scripts/bundle-decrypt-worker.sh "$STAGED_APP/Contents/Helpers/ResponseDecryptPython.app" "$STAGED_APP/Contents/Resources/Licenses"

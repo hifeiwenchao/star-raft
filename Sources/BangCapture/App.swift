@@ -15,6 +15,9 @@ struct StarRaftApp: App {
     .defaultSize(width: 1200, height: 780)
     .commands {
       CommandGroup(replacing: .newItem) {}
+      CommandGroup(after: .appInfo) {
+        Button("检查更新…") { UpdateController.shared.check() }
+      }
       CommandMenu("抓包") {
         Button(store.state == .running ? "停止抓包" : "开始抓包") { store.toggleCapture() }
           .keyboardShortcut("r", modifiers: [.command])
@@ -55,6 +58,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
     NSApp.setActivationPolicy(.regular)
     NSApp.activate(ignoringOtherApps: true)
     AppStore.shared.startCaptureOnLaunch()
+    UpdateController.shared.schedule()
   }
 
   func application(_ application: NSApplication, open urls: [URL]) {
@@ -70,6 +74,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
     Task { @MainActor in
       let store = AppStore.shared
       if await store.prepareToQuit() {
+        UpdateController.shared.cancel()
         store.shutdown()
         sender.reply(toApplicationShouldTerminate: true)
       } else { sender.reply(toApplicationShouldTerminate: false) }

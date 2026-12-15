@@ -284,3 +284,9 @@ Swift消息模型optional兼容旧会话，按flowID增量合并，普通snapsho
 - Swift 142 项和 Python 69 项测试通过。覆盖同一帧内多条 PUBLISH、交错的业务 ID、同 Topic 无历史消息、忽略时间戳，以及截断预览。
 - Apple Silicon 版完成应用打包及内置代理 HTTP 转发检查，Intel 版完成 x86_64 Release 编译。
 - 在本机用合成消息验证 macOS 右键菜单可选择同一帧中的第二个 PUBLISH 并显示其字段变化，控制报文无对比入口。Windows/Linux 共用 Tk 界面的消息对比冒烟测试在本机通过。
+
+## 2026-12-15 桌面更新检查与发布
+
+- Swift 147 项、Python 73 项、发布清单 2 项通过。模拟更新源验证稳定版排序、按系统和架构选择下载、错误清单、文件大小与 SHA-256 不一致、取消下载。发布清单测试覆盖缺包和标签不匹配。
+- 本地使用隔离偏好设置验证 macOS 更新窗口、跳过后手动检查、更换地址和关闭自动更新。Windows/Linux 共用 Tk 界面通过本机模拟检查和下载验证。
+- Apple Silicon 与 Intel 两份 macOS DMG 已通过镜像及内置引擎验证，应用短版本号均为 0.1.0。Intel 包在 Rosetta 下验证。尚未通过正式标签发布或在原生 Windows/Linux 上验证线上更新。

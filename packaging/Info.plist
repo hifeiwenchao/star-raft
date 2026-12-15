@@ -19,8 +19,6 @@
 <key>UTTypeConformsTo</key><array><string>public.json</string></array>
 <key>UTTypeTagSpecification</key><dict><key>public.filename-extension</key><array><string>starraft</string></array></dict>
 </dict></array>
-<key>CFBundleShortVersionString</key><string>0.1.0</string>
-<key>CFBundleVersion</key><string>1</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSLocalNetworkUsageDescription</key><string>星舟需要局域网连接，以接收手机通过 Wi-Fi 代理发送的 HTTP 和 HTTPS 请求。</string>

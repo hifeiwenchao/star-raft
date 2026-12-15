@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 from portable.capture_model import CaptureModel, EventInbox
 from portable.mqtt_comparison import compare
 from portable.runtime import CaptureRuntime
+from portable.update_ui import UpdateMenu
 
 
 def display_text(parent):
@@ -90,6 +91,7 @@ class Desktop:
         self.lost = 0
         self.rebuild_timer = None
         self.build()
+        self.updates = UpdateMenu(root, self.runtime.certificate_path.parent.parent)
         self.configure_state("stopped")
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.after(40, self.poll)
@@ -410,6 +412,7 @@ class Desktop:
 
     def close(self):
         self.closing = True
+        self.updates.cancel.set()
         self.root.withdraw()
         try:
             self.runtime.stop()
@@ -458,6 +461,7 @@ def main():
             app.close()
         return
     app.toggle_proxy()
+    app.updates.schedule()
     root.mainloop()
 
 
