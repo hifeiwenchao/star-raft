@@ -4,3 +4,13 @@ dist/
 __pycache__/
 *.pyc
 work/
+
+# Local signing and capture files
+*.p12
+*.p8
+*.key
+*.pem
+*.cer
+*.keychain-db
+*.starraft
+*.har

@@ -86,11 +86,27 @@ jobs:
         run: conda run -n star-raft bash engine/tests/run-session-interop.sh
       - name: Test release manifest
         run: conda run -n star-raft python -m unittest scripts.test_release_manifest
-      - name: Build and verify native disk image
-        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+      - name: Build a local test image
+        if: github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/v')
+        run: ./scripts/build-dmg.sh
+      - name: Build release image with configured signing identity
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          MAC_CERTIFICATE_BASE64: ${{ secrets.MAC_CERTIFICATE_BASE64 }}
+          MAC_CERTIFICATE_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: |
-          ./scripts/build-dmg.sh
-          mv '${{ matrix.output }}' 'dist/${{ matrix.package }}'
+          if [[ -n "$MAC_CERTIFICATE_BASE64$MAC_CERTIFICATE_PASSWORD$APPLE_ID$APPLE_TEAM_ID$APPLE_APP_PASSWORD" ]]; then
+            bash scripts/sign-release.sh
+          else
+            echo '::warning::No Developer ID configuration. Building ad hoc signed image.'
+            ./scripts/build-dmg.sh
+          fi
+      - name: Stage native disk image
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+        run: mv '${{ matrix.output }}' 'dist/${{ matrix.package }}'
       - uses: actions/upload-artifact@v6
         if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
         with:

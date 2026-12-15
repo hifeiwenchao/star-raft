@@ -16,7 +16,9 @@ if [[ -n "${STAR_RAFT_SIGN_IDENTITY:-}" ]]; then
 fi
 if [[ -n "${STAR_RAFT_NOTARY_PROFILE:-}" ]]; then
   : "${STAR_RAFT_SIGN_IDENTITY:?公证需要 Developer ID Application 签名身份}"
-  xcrun notarytool submit "$stage/星舟.dmg" --keychain-profile "$STAR_RAFT_NOTARY_PROFILE" --wait
+  args=(--keychain-profile "$STAR_RAFT_NOTARY_PROFILE")
+  if [[ -n "${STAR_RAFT_NOTARY_KEYCHAIN:-}" ]]; then args+=(--keychain "$STAR_RAFT_NOTARY_KEYCHAIN"); fi
+  xcrun notarytool submit "$stage/星舟.dmg" "${args[@]}" --wait
   xcrun stapler staple "$stage/星舟.dmg"
   xcrun stapler validate "$stage/星舟.dmg"
 fi
