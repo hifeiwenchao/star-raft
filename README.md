@@ -19,7 +19,7 @@ macOS 在「星舟 → 检查更新」中操作，Windows 和 Linux 在「帮助
 
 默认使用本仓库的 GitHub Releases。可在 macOS 检查窗口或 Windows 和 Linux 的「帮助 → 更新设置」里关闭自动检查或更换 HTTPS 更新源。详见[发布与更新](docs/UPDATES.md)。
 
-## 可选使用统计（1.0.0 发布后新增）
+## 可选使用统计
 
 使用统计默认关闭。macOS 在「星舟 → 使用统计…」，Windows 和 Linux 在「帮助 → 使用统计…」中开启或关闭。从开启后的下一次启动起，桌面主进程每次启动异步发送一条 `startup`。关闭后取消待发事件，保留随机安装 ID 供重新开启时复用。
 
