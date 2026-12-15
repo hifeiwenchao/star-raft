@@ -59,3 +59,15 @@ final class WorkbenchTests: XCTestCase {
     XCTAssertEqual(result.comparison.differences.first?.after, "600")
   }
 }
+
+extension WorkbenchTests {
+  func testOptionalListener() throws {
+    XCTAssertNil(try MQTTListener.mode(target: "", port: 11883, proxyPort: 8080))
+    XCTAssertEqual(try MQTTListener.mode(target: "mqtts://example.org", port: 11883, proxyPort: 8080),
+      "reverse:tls://example.org:8883@127.0.0.1:11883")
+    for value in ["mqtt://localhost:11883", "mqtt://a:0", "mqtt://a:65536", "mqtt://user@host", "http://example.org", "mqtt://a/path"] {
+      XCTAssertThrowsError(try MQTTListener.mode(target: value, port: 11883, proxyPort: 8080))
+    }
+    XCTAssertThrowsError(try MQTTListener.mode(target: "mqtt://host", port: 8080, proxyPort: 8080))
+  }
+}
