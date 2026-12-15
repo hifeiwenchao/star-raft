@@ -13,6 +13,19 @@ final class WorkbenchTests: XCTestCase {
     XCTAssertEqual(CaptureQuery.field(#"{"a":"{\"b\":5}"}"#, path: "a.b"), "5")
   }
 
+  func testBatchRemovalPreservesNewRequestsAndLiveSockets() {
+    let store = FlowStore(maxCount: 3)
+    var live = CaptureFlow.fixture(id: "live")
+    live.webSocket = WebSocketInfo(state: "open")
+    store.apply(.init(type: "request", flow: live))
+    store.apply(.init(type: "request", flow: .fixture(id: "old")))
+    store.apply(.init(type: "request", flow: .fixture(id: "new")))
+    XCTAssertEqual(store.removeRequests(["old", "live"]), 1)
+    store.apply(.init(type: "response", flow: .fixture(id: "new", statusCode: 201)))
+    XCTAssertEqual(store.flows.map(\.id), ["live", "new"])
+    XCTAssertEqual(store.flows.last?.statusCode, 201)
+  }
+
   func testTopic() {
     XCTAssertTrue(CaptureQuery.matchesTopic("dev//status", filter: "dev/+/status"))
     XCTAssertTrue(CaptureQuery.matchesTopic("dev", filter: "dev/#"))

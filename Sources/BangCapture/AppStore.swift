@@ -709,14 +709,28 @@ final class AppStore: ObservableObject {
     }
   }
 
-  func exportHAR(redactSensitive: Bool = true) {
-    guard !isPreparingToQuit, !isExporting, !filteredFlows.isEmpty else { return }
+  func removeRequests(_ ids: Set<String>) {
+    guard !isSessionBusy, !isPreparingToQuit else { return }
+    let removed = flowStore.removeRequests(ids)
+    guard removed > 0 else { notice = "没有可移除的记录"; return }
+    if ownsCheckpoint || recoveryTask != nil { clearRecoverySnapshot() }
+    flows = flowStore.flows
+    if selectedFlow == nil { selectedID = nil }
+    sessionRevision &+= 1
+    if flows.isEmpty { savedRevision = sessionRevision }
+    scheduleRecoverySnapshot()
+    notice = "已删除 \(removed) 条请求"
+  }
+
+  func exportHAR(redactSensitive: Bool = true, selection: [CaptureFlow]? = nil) {
+    guard !isPreparingToQuit, !isExporting else { return }
     // Keep the exact visible snapshot at invocation, even if capture/search changes in the panel.
-    let snapshot = filteredFlows
+    let snapshot = selection ?? filteredFlows
+    guard !snapshot.isEmpty else { return }
     let mode = redactSensitive ? "脱敏" : "完整"
     isExporting = true
     let panel = NSSavePanel()
-    panel.title = "导出当前筛选的请求"
+    panel.title = selection == nil ? "导出当前筛选的请求" : "导出选中的请求"
     panel.message = "导出点击时的 \(snapshot.count) 条请求\(mode)快照；后续抓到的请求不包含在内。"
     panel.nameFieldStringValue = redactSensitive ? "star-raft-redacted" : "star-raft"
     panel.allowedContentTypes = [UTType(filenameExtension: "har") ?? .json]

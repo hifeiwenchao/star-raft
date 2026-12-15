@@ -28,10 +28,11 @@ struct CaptureAnalysisView: View {
         Button("完成") { dismiss() }.keyboardShortcut(.cancelAction)
       }
       Picker("分析工具", selection: $tab) {
-        ForEach(["请求对比", "正文搜索", "接口统计"], id: \.self) { Text($0) }
+        ForEach(["请求对比", "正文搜索", "接口统计", "请求瀑布图"], id: \.self) { Text($0) }
       }.pickerStyle(.segmented).labelsHidden()
       switch tab {
       case "请求对比": ComparisonPane(flows: flows, original: $original, comparison: $comparison)
+      case "请求瀑布图": RequestTimeline(flows: flows, onSelect: onSelect)
       case "正文搜索": BodySearchPane(flows: flows, onSelect: onSelect)
       default: StatisticsPane(flows: flows, onSelect: onSelect)
       }

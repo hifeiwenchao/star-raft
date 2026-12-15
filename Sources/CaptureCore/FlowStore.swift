@@ -52,6 +52,21 @@ public final class FlowStore {
     self.maxRetainedSocketBytes = max(0, maxRetainedSocketBytes)
   }
 
+  @discardableResult
+  public func removeRequests(_ selected: Set<String>) -> Int {
+    let original = flows.count
+    flows.removeAll { flow in
+      guard selected.contains(flow.id), flow.webSocket?.state != "open" else { return false }
+      retainedBodyBytes -= bodyBytes(flow)
+      retainedSocketBytes -= socketBytesByFlow.removeValue(forKey: flow.id) ?? 0
+      messageIDs.removeValue(forKey: flow.id)
+      return true
+    }
+    firstPosition = 0
+    positions = Dictionary(uniqueKeysWithValues: flows.enumerated().map { ($0.element.id, $0.offset) })
+    return original - flows.count
+  }
+
   public func clear() {
     flows.removeAll()
     positions.removeAll()
