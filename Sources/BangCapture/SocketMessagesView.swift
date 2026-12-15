@@ -33,6 +33,42 @@ struct SocketMessagesView: View {
 
   var body: some View {
     VStack(spacing: 0) {
+      connectionHeader
+      messageSearch
+      messageActions
+      messageSplit
+      Text("每连接最多保留 \(store.limits.count) 条 / \(store.limits.perFlow) MiB，所有连接共享 \(store.limits.total) MiB 消息预算；单条最多捕获 64 KiB。")
+        .font(.system(size: 10)).foregroundStyle(.secondary)
+        .padding(.horizontal, 10).padding(.vertical, 5).frame(maxWidth: .infinity, alignment: .leading).background(.bar)
+    }
+    .sheet(item: $workbench) { MQTTWorkbench(messages: $0.messages) }
+    .sheet(item: $resend) { SocketResendEditor(flowID: flow.id, message: $0) }
+    .sheet(item: $comparison) { MQTTComparisonView(selection: $0) }
+    .onChange(of: flow.id) { _, _ in
+      reading.resume()
+      selectedID = nil
+      rows = []
+      filteredMessages = []
+    }
+    .task(id: filterKey) {
+
+      let key = filterKey
+      filtering = true
+      let cached = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
+      let worker = Task.detached(priority: .utility) {
+        let filtered = SocketMessagesReading.filtered(key.messages, query: key.query, direction: key.direction)
+        return (filtered, SocketMessageRow.make(filtered, cached: cached))
+      }
+      let value = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+      guard !Task.isCancelled else { return }
+      preparedKey = key
+      filteredMessages = value.0
+      rows = value.1
+      if let selectedID, !rows.contains(where: { $0.id == selectedID }) { self.selectedID = nil }
+      filtering = false
+    }
+  }
+  @ViewBuilder private var connectionHeader: some View {
       HStack(spacing: 8) {
         Label(flow.webSocket?.state == "open" ? "连接中" : "连接已关闭",
           systemImage: flow.webSocket?.state == "open" ? "circle.fill" : "stop.circle")
@@ -56,6 +92,9 @@ struct SocketMessagesView: View {
           .font(.caption).foregroundStyle(.orange).padding(.horizontal, 10).padding(.vertical, 5)
           .frame(maxWidth: .infinity, alignment: .leading)
       }
+  }
+
+  @ViewBuilder private var messageSearch: some View {
       HStack(spacing: 8) {
         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
         TextField("搜索消息正文、MQTT Topic 或包类型", text: $query).textFieldStyle(.plain)
@@ -67,6 +106,9 @@ struct SocketMessagesView: View {
         }.labelsHidden().frame(width: 90)
       }.font(.system(size: 11)).padding(.horizontal, 10).padding(.vertical, 5)
       Divider()
+  }
+
+  @ViewBuilder private var messageActions: some View {
       HStack(spacing: 10) {
         Toggle("自动跟随", isOn: $followLatest).toggleStyle(.checkbox)
         Button(reading.isPaused ? "恢复显示" : "暂停显示") {
@@ -95,6 +137,9 @@ struct SocketMessagesView: View {
       }.font(.system(size: 11)).buttonStyle(.borderless)
         .padding(.horizontal, 10).padding(.vertical, 5)
       Divider()
+  }
+
+  @ViewBuilder private var messageSplit: some View {
       VSplitView {
         SocketMessageTable(rows: rows, selectedID: $selectedID, followLatest: $followLatest,
           messages: messages, onCompare: { comparison = $0 })
@@ -112,36 +157,8 @@ struct SocketMessagesView: View {
             .font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity) }
         }.frame(minHeight: 130)
       }
-      Text("每连接最多保留 \(store.limits.count) 条 / \(store.limits.perFlow) MiB，所有连接共享 \(store.limits.total) MiB 消息预算；单条最多捕获 64 KiB。")
-        .font(.system(size: 10)).foregroundStyle(.secondary)
-        .padding(.horizontal, 10).padding(.vertical, 5).frame(maxWidth: .infinity, alignment: .leading).background(.bar)
-    }
-    .sheet(item: $workbench) { MQTTWorkbench(messages: $0.messages) }
-    .sheet(item: $resend) { SocketResendEditor(flowID: flow.id, message: $0) }
-    .sheet(item: $comparison) { MQTTComparisonView(selection: $0) }
-    .onChange(of: flow.id) { _, _ in
-      reading.resume()
-      selectedID = nil
-      rows = []
-      filteredMessages = []
-    }
-    .task(id: filterKey) {
-
-      let key = filterKey
-      filtering = true
-      let worker = Task.detached(priority: .utility) {
-        let filtered = SocketMessagesReading.filtered(key.messages, query: key.query, direction: key.direction)
-        return (filtered, SocketMessageRow.make(filtered))
-      }
-      let value = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
-      guard !Task.isCancelled else { return }
-      preparedKey = key
-      filteredMessages = value.0
-      rows = value.1
-      if let selectedID, !rows.contains(where: { $0.id == selectedID }) { self.selectedID = nil }
-      filtering = false
-    }
   }
+
 }
 
 private struct SocketMessageRow: Identifiable, Sendable, Equatable {
@@ -152,9 +169,10 @@ private struct SocketMessageRow: Identifiable, Sendable, Equatable {
   let size: String
   let summary: String
 
-  static func make(_ messages: [SocketMessage]) -> [SocketMessageRow] {
+  static func make(_ messages: [SocketMessage], cached: [String: Self]) -> [SocketMessageRow] {
     return messages.compactMap { message in
       guard !Task.isCancelled else { return nil }
+      if let existing = cached[message.id] { return existing }
       let packets = message.mqtt ?? []
       let mqttText = SocketMessagesReading.searchText(message)
       let summary = packets.isEmpty ? message.text ?? "二进制消息" : mqttText
