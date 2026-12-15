@@ -24,6 +24,7 @@ struct StarRaftApp: App {
       }
       CommandGroup(after: .appInfo) {
         Button("检查更新…") { UpdateController.shared.check() }
+        Button("使用统计…") { appDelegate.configureTelemetry() }
       }
       CommandMenu("抓包") {
         Button(store.state == .running ? "停止抓包" : "开始抓包") { store.toggleCapture() }
@@ -67,11 +68,28 @@ struct StarRaftApp: App {
 
 @MainActor
 final class ApplicationDelegate: NSObject, NSApplicationDelegate {
+  private let telemetry = StartupReport(directory: URL.applicationSupportDirectory.appendingPathComponent("StarRaft"))
+  private var reporting: Task<Void, Never>?
+
+  func configureTelemetry() {
+    let enabled = telemetry.enabled
+    let alert = NSAlert()
+    alert.messageText = enabled ? "使用统计已开启" : "使用统计已关闭"
+    alert.informativeText = "开启后从下次启动起向 www.feiwenchao.com 发送应用标识、版本、系统类型、随机安装 ID 和启动事件 ID，用于统计安装、启动和日活。不会发送抓包内容。\n\n事件明细保留 30 天，安装记录和每日活动长期保留。可在此关闭并取消待发送事件。"
+    alert.addButton(withTitle: "取消")
+    alert.addButton(withTitle: enabled ? "关闭统计" : "开启统计")
+    guard alert.runModal() == .alertSecondButtonReturn else { return }
+    if enabled { reporting?.cancel() }
+    do { try telemetry.configure(!enabled) } catch { NSAlert(error: error).runModal() }
+  }
+
   func applicationDidFinishLaunching(_ notification: Notification) {
     NSApp.setActivationPolicy(.regular)
     NSApp.activate(ignoringOtherApps: true)
     AppStore.shared.startCaptureOnLaunch()
     UpdateController.shared.schedule()
+    let version = UpdateController.installedVersion
+    reporting = Task { [telemetry] in await telemetry.launch(version: version) }
   }
 
   func application(_ application: NSApplication, open urls: [URL]) {
@@ -87,6 +105,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
     Task { @MainActor in
       let store = AppStore.shared
       if await store.prepareToQuit() {
+        self.reporting?.cancel()
         UpdateController.shared.cancel()
         store.shutdown()
         sender.reply(toApplicationShouldTerminate: true)
