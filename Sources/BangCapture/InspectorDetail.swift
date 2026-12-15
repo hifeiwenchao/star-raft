@@ -27,6 +27,9 @@ struct FlowDetail: View {
         Label(statusText, systemImage: statusSymbol)
           .foregroundStyle(statusColor)
         Spacer(minLength: 4)
+        if let hits = flow.ruleHits, !hits.isEmpty {
+          Text(hits.joined(separator: " · ")).foregroundStyle(.orange).lineLimit(1)
+        }
         Label(durationText, systemImage: "timer").help("从请求开始到响应结束的耗时")
         Label(bodySize(flow.observedResponseBytes), systemImage: "arrow.down")
           .help("响应正文大小")

@@ -63,6 +63,7 @@ public struct CaptureFlow: Codable, Identifiable, Hashable, Sendable {
   public var requestBody: CapturedBody?
   public var responseBody: CapturedBody?
   public var error: String?
+  public var ruleHits: [String]?
   public var mappedURL: String?
   public var socketDiagnostics: SocketDiagnostics?
   public var webSocket: WebSocketInfo?

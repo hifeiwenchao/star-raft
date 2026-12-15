@@ -34,6 +34,7 @@ struct RequestTimeline: View {
             .foregroundStyle(flow.error != nil || (flow.statusCode ?? 0) >= 400 ? Color.red : Color.primary)
         }.width(55).customizationID("status")
         TableColumn("地址", value: \.effectiveURL).customizationID("url")
+        TableColumn("规则") { flow in Text((flow.ruleHits ?? []).joined(separator: " · ")) }.width(78).customizationID("rules")
         TableColumn("请求") { flow in Text(bytes(flow.requestBody)) }.width(72).customizationID("up")
         TableColumn("响应") { flow in Text(bytes(flow.responseBody)) }.width(72).customizationID("down")
         TableColumn("耗时") { flow in

@@ -37,18 +37,18 @@ public actor SessionRecoveryFile {
     }
   }
 
-  public func load(now: Date = Date()) throws -> [CaptureFlow]? {
+  public func load(now: Date = Date(), retention: TimeInterval = SessionRecoveryFile.retention) throws -> [CaptureFlow]? {
     try removeIfPresent(staging)
-    do { return try readSnapshot(now: now) }
+    do { return try readSnapshot(now: now, retention: retention) }
     catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
       return nil
     }
   }
 
-  private func readSnapshot(now: Date) throws -> [CaptureFlow]? {
+  private func readSnapshot(now: Date, retention: TimeInterval) throws -> [CaptureFlow]? {
     let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
     guard let date = attributes[.modificationDate] as? Date,
-          date.addingTimeInterval(Self.retention) > now else {
+          date.addingTimeInterval(retention) > now else {
       try removeIfPresent(url)
       return nil
     }
@@ -56,6 +56,27 @@ public actor SessionRecoveryFile {
     defer { try? handle.close() }
     let data = try handle.read(upToCount: CaptureSessionCodec.maximumFileBytes + 1) ?? Data()
     return try CaptureSessionCodec.flows(from: data)
+  }
+
+  public func archive(generation requested: UInt64, keep: Int = 5) throws {
+    guard requested == generation, keep > 0 else { return }
+    let files = FileManager.default
+    let location = directory.appendingPathComponent("archive-" + UUID().uuidString + ".starraft")
+    try files.linkItem(at: url, to: location)
+    let saved = try archives().map { file in
+      (file, try file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate ?? .distantPast)
+    }.sorted { $0.1 > $1.1 }
+    for item in saved.dropFirst(keep) { try removeIfPresent(item.0) }
+  }
+
+  private func archives() throws -> [URL] {
+    guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
+    return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isRegularFileKey])
+      .filter { $0.lastPathComponent.hasPrefix("archive-") && $0.pathExtension == "starraft" && (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }
+  }
+
+  public func clearArchives() throws {
+    for file in try archives() { try removeIfPresent(file) }
   }
 
   public func discard(generation requested: UInt64) throws {

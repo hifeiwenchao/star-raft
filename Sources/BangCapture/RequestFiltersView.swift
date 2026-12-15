@@ -31,6 +31,12 @@ struct RequestFiltersView: View {
       Menu {
         Button("仅异常") { store.search = "is:error" }
         Button("隐藏静态资源") { store.search = "-is:static" }
+        Button("命中 Mock") { store.search = "is:mock" }
+        Button("命中 Rewrite") { store.search = "is:rewrite" }
+        Button("命中断点") { store.search = "is:breakpoint" }
+        if let host = store.selectedFlow?.host, !host.isEmpty {
+          Button("排除选中域名") { store.search = "-host:" + host }
+        }
         Button("慢请求") { store.search = "duration:>1s" }
         Button("MQTT 发布") { store.search = "topic:#" }
         Divider()

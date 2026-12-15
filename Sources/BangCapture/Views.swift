@@ -20,8 +20,6 @@ struct ContentView: View {
     NavigationSplitView {
       VStack(spacing: 0) {
         RequestFiltersView()
-        Button(store.usage) { store.showLimits = true }.buttonStyle(.plain).font(.caption2)
-          .foregroundStyle(.secondary).padding(.horizontal, 8).padding(.bottom, 5).help(store.usage)
         Divider()
         Group {
         if store.flows.isEmpty {
@@ -179,6 +177,12 @@ struct ContentView: View {
 
         }
     }.frame(maxWidth: .infinity, maxHeight: .infinity)
+      Divider()
+      TimelineView(.periodic(from: .now, by: 1)) { _ in
+        Button(":\(store.port) · " + store.usage + " · MQTT \(store.packetRate) 包/s") { store.showLimits = true }
+          .font(.caption.monospacedDigit()).buttonStyle(.plain).foregroundStyle(.secondary)
+          .padding(.horizontal, 10).padding(.vertical, 5).frame(maxWidth: .infinity, alignment: .leading)
+      }
       if bannerMessage != nil {
         Divider()
         statusBanner.fixedSize(horizontal: false, vertical: true)

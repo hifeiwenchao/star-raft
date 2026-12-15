@@ -65,6 +65,7 @@ public enum CaptureQuery {
           case "error": return f.error != nil || (f.statusCode ?? 0) >= 400
           case "static": return ["image/", "font/", "text/css", "application/javascript"].contains { f.responseBody?.mimeType.hasPrefix($0) == true }
           case "favorite": return f.annotation?.isFavorite == true
+          case "mock", "rewrite", "breakpoint": return f.ruleHits?.contains(value) == true
           case "mapped": return f.mappedURL != nil
           default: return false
           }

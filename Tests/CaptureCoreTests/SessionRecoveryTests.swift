@@ -49,3 +49,24 @@ final class SessionRecoveryTests: XCTestCase {
     XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
   }
 }
+
+extension SessionRecoveryTests {
+  func testArchiveRotationAndGeneration() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let file = SessionRecoveryFile(directory: directory)
+    for n in 1...7 {
+      try await file.save([.fixture(id: "\(n)")], generation: 1)
+      try await file.archive(generation: 1)
+    }
+    let before = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+    XCTAssertEqual(before.filter { $0.hasPrefix("archive-") }.count, 5)
+    let expired = try await file.load(now: Date().addingTimeInterval(86401), retention: 86400)
+    XCTAssertNil(expired)
+    try await file.discard(generation: 2)
+    try await file.clearArchives()
+    try await file.save([.fixture(id: "late")], generation: 1)
+    try await file.archive(generation: 1)
+    XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [])
+  }
+}

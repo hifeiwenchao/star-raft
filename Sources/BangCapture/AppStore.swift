@@ -57,6 +57,9 @@ final class AppStore: ObservableObject {
   @Published private(set) var hasUnsavedSessionChanges = false
   @Published var annotationFilter: CaptureAnnotationFilter = .all { didSet { updateFilter() } }
   @Published private(set) var recoveryEnabled: Bool
+  @Published var archiveEnabled = false { didSet { preferences.set(archiveEnabled, forKey: "archiveEnabled") } }
+  @Published var retentionDays = 7 { didSet { preferences.set(retentionDays, forKey: "recoveryDays") } }
+  private var lastArchive = Date.distantPast
   @Published private(set) var recoveryStatus = "每 15 秒保存有变化的会话"
   private lazy var recoveryFile = SessionRecoveryFile(directory: certificateDirectory.appendingPathComponent("Recovery", isDirectory: true))
   private var recoveryTask: Task<Void, Never>?
@@ -111,6 +114,13 @@ final class AppStore: ObservableObject {
   private(set) var limits = Retention()
   private var flowStore = FlowStore()
   var configuredLimits: Retention { Retention.load(preferences) }
+  private var packetSecond: Int64 = 0
+  private var currentPackets = 0
+  private var previousPackets = 0
+  var packetRate: Int {
+    let elapsed = Int64(Date().timeIntervalSince1970) - packetSecond
+    return elapsed == 0 ? previousPackets : elapsed == 1 ? currentPackets : 0
+  }
   var usage: String {
     let live = flows.lazy.filter { $0.webSocket?.state == "open" }.count
     return "请求 \(flows.count)/\(limits.rows) · 正文 \(flowStore.retainedBodyBytes >> 20)/\(limits.body) MiB · WS \(live) · 消息 \(flowStore.retainedSocketBytes >> 20)/\(limits.total) MiB · 淘汰 \(flowStore.evictions) 请求 / \(flowStore.droppedMessages) 消息"
@@ -129,6 +139,7 @@ final class AppStore: ObservableObject {
     guard !isPreparingToQuit, !isSessionBusy else { return }
     let saved = flowStore.flows.filter { $0.annotation?.isFavorite == true }
     guard !saved.isEmpty else { return }
+    if ownsCheckpoint || recoveryTask != nil { clearRecoverySnapshot() }
     flowStore.clear()
     saved.forEach { flowStore.apply(.init(type: "request", flow: $0)) }
     sessionRevision &+= 1
@@ -162,6 +173,9 @@ final class AppStore: ObservableObject {
     self.certificateDirectory = certificateDirectory
     port = preferences.object(forKey: "proxyPort") as? Int ?? 8080
     enginePath = preferences.string(forKey: "enginePath") ?? ""
+    archiveEnabled = preferences.bool(forKey: "archiveEnabled")
+    let days = preferences.integer(forKey: "recoveryDays")
+    retentionDays = [1, 3, 7, 14, 30].contains(days) ? days : 7
     recoveryEnabled = preferences.bool(forKey: "sessionRecoveryEnabled")
     recentSessionURLs = (preferences.stringArray(forKey: "recentSessionPaths") ?? []).prefix(10).map { URL(fileURLWithPath: $0) }
     refreshAddresses()
@@ -214,6 +228,15 @@ final class AppStore: ObservableObject {
         return
       }
       guard event.flow != nil || event.socketMessage != nil else { return }
+      if let packets = event.socketMessage?.mqtt, !packets.isEmpty {
+        let second = Int64(Date().timeIntervalSince1970)
+        if second != self.packetSecond {
+          self.previousPackets = second == self.packetSecond + 1 ? self.currentPackets : 0
+          self.currentPackets = 0
+          self.packetSecond = second
+        }
+        self.currentPackets += packets.count
+      }
       self.flowStore.apply(event)
       if self.flowStore.evictedOpenSocketCount > 0 || self.flowStore.unretainedRequestCount > 0 {
         self.captureLossMessage = "记录已达保留上限；\(self.flowStore.evictedOpenSocketCount) 个活跃连接被移除，\(self.flowStore.unretainedRequestCount) 条新请求未保留。被移除连接的后续消息无法显示，网络转发继续。"
@@ -277,7 +300,7 @@ final class AppStore: ObservableObject {
       if self.recoveryEnabled {
         let generation = self.recoveryGeneration
         do {
-          let snapshot = try await self.recoveryFile.load()
+          let snapshot = try await self.recoveryFile.load(retention: Double(self.retentionDays) * 86400)
           guard !Task.isCancelled, !self.hasSessionOpenIntent, !self.isPreparingToQuit,
             !self.isSessionBusy, self.state == .stopped, self.flows.isEmpty else { return }
           if self.recoveryEnabled, self.recoveryGeneration == generation, let snapshot, !snapshot.isEmpty {
@@ -642,6 +665,17 @@ final class AppStore: ObservableObject {
     }
   }
 
+  func clearHistory() {
+    clearRecoverySnapshot()
+    clearRecentSessions()
+    RequestLibrary.shared.history = []
+    preferences.removeObject(forKey: "savedCaptureFilters")
+    Task {
+      do { try await recoveryFile.clearArchives() }
+      catch { notice = "清理历史归档失败：" + error.localizedDescription }
+    }
+  }
+
   func clearRecoverySnapshot() {
     recoveryTask?.cancel()
     recoveryTask = nil
@@ -669,7 +703,7 @@ final class AppStore: ObservableObject {
     recoveryTask = Task { [weak self] in
       do { try await Task.sleep(for: .seconds(15)) } catch { return }
       guard let self, self.recoveryGeneration == generation else { return }
-      guard !self.isPreparingToQuit, self.sessionRevision != self.savedRevision else {
+      guard !self.protectedSession, !self.isPreparingToQuit, self.sessionRevision != self.savedRevision else {
         self.recoveryTask = nil
         return
       }
@@ -678,6 +712,11 @@ final class AppStore: ObservableObject {
       do {
         try await self.recoveryFile.save(self.flowStore.flows, generation: generation)
         guard self.recoveryGeneration == generation else { return }
+        if self.archiveEnabled && !self.protectedSession && Date().timeIntervalSince(self.lastArchive) >= 300 {
+          try await self.recoveryFile.archive(generation: generation)
+          guard self.recoveryGeneration == generation else { return }
+          self.lastArchive = Date()
+        }
         self.checkpointRevision = revision
         self.recoveryStatus = "最近快照 " + Date().formatted(date: .omitted, time: .standard)
       } catch {
@@ -823,7 +862,7 @@ final class AppStore: ObservableObject {
     } catch { notice = "断点操作失败：\(error.localizedDescription)" }
   }
 
-  private var protectedSession = false
+  @Published private(set) var protectedSession = false
   func saveSession(encrypt: Bool = false, omitBodies: Bool = false, favoritesOnly: Bool = false) {
     guard !isPreparingToQuit, !isSessionBusy, !flowStore.flows.isEmpty else { return }
     let protect = encrypt || protectedSession
@@ -864,7 +903,7 @@ final class AppStore: ObservableObject {
           if omitBodies || favoritesOnly { self.notice = "已保存所选记录，当前会话仍可单独保存。"; return }
           self.protectedSession = protect
           self.savedRevision = revision
-          if revision == self.sessionRevision, self.ownsCheckpoint || self.recoveryTask != nil { self.clearRecoverySnapshot() }
+          if protect || revision == self.sessionRevision, self.ownsCheckpoint || self.recoveryTask != nil { self.clearRecoverySnapshot() }
           self.sessionFileURL = url
           self.rememberSession(url)
           self.notice = "已保存 \(snapshot.count) 条记录至 \(url.lastPathComponent)。"

@@ -805,6 +805,7 @@ class CaptureAddon:
                 body_rules.append(rule)
             else:
                 rule.apply_field(message)
+                flow.metadata["capture_rewritten"] = True
         if stage == "request" and flow.request.url != previous_url:
             flow.metadata["capture_mapped_url"] = flow.request.url
         mime = message.headers.get("content-type", "").split(";", 1)[0].strip().lower()
@@ -846,6 +847,7 @@ class CaptureAddon:
             if len(encoded) > MAX_BODY:
                 raise ValueError("改写后超过 1 MiB")
             message.content = encoded
+            flow.metadata["capture_rewritten"] = True
             for key in ("etag", "content-md5", "digest", "content-digest", "repr-digest"):
                 message.headers.pop(key, None)
         except (ValueError, UnicodeError, RecursionError, TypeError) as error:
@@ -1041,6 +1043,7 @@ class CaptureAddon:
         identifier = str(uuid.uuid4())
         path = self.command_directory / (identifier + ".json")
         self.pending_breakpoints.add(identifier)
+        flow.metadata["capture_paused"] = True
         self._capture_buffered(flow, stage)
         self._emit("breakpoint", flow, breakpointID=identifier, breakpointStage=stage)
         deadline = time.monotonic() + self.breakpoint_timeout
@@ -1344,6 +1347,8 @@ class CaptureAddon:
                 "responseBody": _body(response, flow.metadata.get("capture_response")),
                 "error": flow.error.msg if flow.error else None,
                 "mappedURL": flow.metadata.get("capture_mapped_url"),
+                "ruleHits": [label for key, label in (("capture_local", "mock"), ("capture_rewritten", "rewrite"),
+                                                       ("capture_paused", "breakpoint")) if flow.metadata.get(key)],
 
             }
             if "capture_websocket" in flow.metadata or request.headers.get("upgrade", "").lower() == "websocket":

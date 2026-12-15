@@ -152,6 +152,14 @@ private struct BodySearchPane: View {
   let onSelect: (String) -> Void
   @State private var query = ""
   @State private var hits = [BodySearchHit]()
+  private func highlighted(_ snippet: String) -> AttributedString {
+    var label = AttributedString(snippet)
+    if !query.isEmpty, let range = label.range(of: query, options: .caseInsensitive) {
+      label[range].backgroundColor = .yellow
+      label[range].foregroundColor = .black
+    }
+    return label
+  }
   @State private var searching = false
 
   var body: some View {
@@ -171,7 +179,7 @@ private struct BodySearchPane: View {
           } label: {
             VStack(alignment: .leading, spacing: 3) {
               Text(hit.endpoint).lineLimit(1).truncationMode(.middle)
-              Text((hit.response ? "响应 · " : "请求 · ") + hit.snippet).lineLimit(2)
+              Text(highlighted((hit.response ? "响应 · " : "请求 · ") + hit.snippet)).lineLimit(2)
                 .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
             }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
           }.buttonStyle(.plain).help("查看这条请求")

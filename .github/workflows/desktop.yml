@@ -78,6 +78,10 @@ jobs:
             grep -E 'FAIL:|ERROR:|Error:|AssertionError' "$RUNNER_TEMP/engine.log" | head -20 | sed 's/^/::error::/'
             exit 1
           }
+      - name: Test MQTT TCP, TLS and WebSocket forwarding
+        run: |
+          conda run -n star-raft python scripts/integration_mqtt.py
+          conda run -n star-raft python scripts/integration_socket.py
       - name: Test release manifest
         run: conda run -n star-raft python -m unittest scripts.test_release_manifest
       - name: Build and verify native disk image

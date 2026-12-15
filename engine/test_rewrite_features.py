@@ -40,6 +40,7 @@ class RewriteTests(unittest.TestCase):
         self.assertFalse(flow.response.stream)
         addon.response(flow)
         self.assertEqual(json.loads(gzip.decompress(flow.response.raw_content)), {"x/y": [{"name": "new"}]})
+        self.assertIn("rewrite", writer.events[-1]["flow"]["ruleHits"])
         self.assertEqual(flow.response.headers["Content-Length"], str(len(flow.response.raw_content)))
         self.assertNotIn("ETag", flow.response.headers)
         self.assertFalse(any(event["type"] == "debugWarning" for event in writer.events))

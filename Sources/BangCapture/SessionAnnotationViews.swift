@@ -85,11 +85,25 @@ struct SessionRecoveryMenu: View {
     Menu("自动恢复") {
       Toggle("自动保存恢复快照", isOn: Binding(get: { store.recoveryEnabled }, set: store.setRecoveryEnabled))
       if store.recoveryEnabled {
-        Text(store.recoveryStatus)
-        Text("保留最新一份，最多 128 MiB，7 天后过期")
+        Text(store.protectedSession ? "加密会话已暂停自动恢复及归档" : store.recoveryStatus)
+        Picker("恢复快照有效期", selection: $store.retentionDays) {
+          ForEach([1, 3, 7, 14, 30], id: \.self) { days in Text("\(days) 天").tag(days) }
+        }
+        Toggle("每 5 分钟归档有变化的明文快照（最多 5 份）", isOn: $store.archiveEnabled)
+        Button("打开恢复与归档目录") {
+          NSWorkspace.shared.open(store.certificateDirectory.appendingPathComponent("Recovery"))
+        }
         Text("快照含原始请求和凭证，仅存本机")
       }
       Divider()
+      Button("清理本机历史和归档…") {
+        let alert = NSAlert()
+        alert.messageText = "清理恢复快照、自动归档、最近会话路径、重发历史和已保存搜索？"
+        alert.informativeText = "不会删除手动保存的文件、代理设置或当前抓包记录。"
+        alert.addButton(withTitle: "清理")
+        alert.addButton(withTitle: "取消")
+        if alert.runModal() == .alertFirstButtonReturn { store.clearHistory() }
+      }
       Button("清理本机恢复快照") { store.clearRecoverySnapshot() }
     }
   }
