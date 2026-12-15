@@ -64,11 +64,22 @@ jobs:
           python-version: '3.12'
       - name: Install build and test dependencies
         run: conda run -n star-raft python -m pip install mitmproxy==12.3.1 pycryptodome==3.23.0 pyinstaller==6.16.0
-      - name: Run desktop tests
+      - name: Test Swift desktop
+        shell: bash
         run: |
-          swift test
-          conda run -n star-raft python -m unittest discover -s engine -p 'test_*.py'
-          conda run -n star-raft python -m unittest scripts.test_release_manifest
+          swift test 2>&1 | tee "$RUNNER_TEMP/swift.log" || {
+            grep -E 'error:|failed|fatal error' "$RUNNER_TEMP/swift.log" | head -20 | sed 's/^/::error::/'
+            exit 1
+          }
+      - name: Test engine and portable models
+        shell: bash
+        run: |
+          conda run --no-capture-output -n star-raft python -m unittest discover -s engine -p 'test_*.py' 2>&1 | tee "$RUNNER_TEMP/engine.log" || {
+            grep -E 'FAIL:|ERROR:|Error:|AssertionError' "$RUNNER_TEMP/engine.log" | head -20 | sed 's/^/::error::/'
+            exit 1
+          }
+      - name: Test release manifest
+        run: conda run -n star-raft python -m unittest scripts.test_release_manifest
       - name: Build and verify native disk image
         if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
         run: |

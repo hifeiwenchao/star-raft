@@ -526,10 +526,14 @@ final class AppStore: ObservableObject {
           panel.begin { continuation.resume(returning: $0 == .OK) }
         }
         guard accepted, let url = panel.url else { isPreparingToQuit = false; return false }
+        let password = protectedSession ? sessionPassword(creating: true) : nil
+        if protectedSession && password == nil { isPreparingToQuit = false; return false }
         let snapshot = flowStore.flows
         do {
           try await Task.detached(priority: .utility) {
-            try CaptureSessionCodec.data(for: snapshot).write(to: url, options: .atomic)
+            let data = try CaptureSessionCodec.data(for: snapshot)
+            let content = try password.map { try SessionEnvelope.seal(data, password: $0) } ?? data
+            try content.write(to: url, options: .atomic)
           }.value
         } catch {
           notice = "保存失败，已取消退出：\(error.localizedDescription)"
@@ -596,6 +600,7 @@ final class AppStore: ObservableObject {
     captureLossMessage = nil
     sessionRevision &+= 1
     savedRevision = sessionRevision
+    protectedSession = false
     sessionFileURL = nil
   }
 
@@ -645,7 +650,7 @@ final class AppStore: ObservableObject {
   }
 
   private func scheduleRecoverySnapshot() {
-    guard recoveryEnabled, recoveryTask == nil, !isPreparingToQuit,
+    guard !protectedSession, recoveryEnabled, recoveryTask == nil, !isPreparingToQuit,
       sessionRevision != savedRevision, checkpointRevision != sessionRevision, !flowStore.flows.isEmpty else { return }
     let generation = recoveryGeneration
     recoveryTask = Task { [weak self] in
@@ -790,22 +795,35 @@ final class AppStore: ObservableObject {
     } catch { notice = "断点操作失败：\(error.localizedDescription)" }
   }
 
-  func saveSession() {
+  private var protectedSession = false
+  func saveSession(encrypt: Bool = false, omitBodies: Bool = false, favoritesOnly: Bool = false) {
     guard !isPreparingToQuit, !isSessionBusy, !flowStore.flows.isEmpty else { return }
-    let snapshot = flowStore.flows
+    let protect = encrypt || protectedSession
+    let password = protect ? sessionPassword(creating: true) : nil
+    if protect && password == nil { return }
+    let snapshot = favoritesOnly ? flowStore.flows.filter { $0.annotation?.isFavorite == true } : flowStore.flows
+    guard !snapshot.isEmpty else { notice = "没有收藏记录"; return }
     let revision = sessionRevision
     let panel = NSSavePanel()
     panel.title = "保存抓包会话"
-    panel.nameFieldStringValue = sessionFileURL?.lastPathComponent ?? "star-raft.starraft"
+    panel.nameFieldStringValue = favoritesOnly ? "favorites.starraft" : omitBodies ? "headers.starraft" : protect ? "protected.starraft" : (sessionFileURL?.lastPathComponent ?? "star-raft.starraft")
     panel.allowedContentTypes = [UTType(filenameExtension: "starraft") ?? .json]
     panel.message = "保存点击时的 \(snapshot.count) 条记录及已捕获正文，包含原始凭证和敏感内容，请妥善保存。"
+    if omitBodies { panel.message = "仅保存请求与响应元数据和请求标记。URL 和请求头可能含凭证。" }
     isSessionBusy = true
     panel.begin { [weak self] response in
       guard let self else { return }
       guard response == .OK, let url = panel.url else { self.isSessionBusy = false; return }
       self.sessionTask = Task { [weak self] in
         let worker = Task.detached(priority: .utility) {
-          let data = try CaptureSessionCodec.data(for: snapshot)
+          let content = try CaptureSessionCodec.data(for: omitBodies ? snapshot.map { original in
+            var flow = original
+            flow.requestBody = nil
+            flow.responseBody = nil
+            flow.socketMessages = nil
+            return flow
+          } : snapshot)
+          let data = try password.map { try SessionEnvelope.seal(content, password: $0) } ?? content
           try Task.checkCancellation()
           try data.write(to: url, options: .atomic)
         }
@@ -815,6 +833,8 @@ final class AppStore: ObservableObject {
         self.sessionTask = nil
         switch result {
         case .success:
+          if omitBodies || favoritesOnly { self.notice = "已保存所选记录，当前会话仍可单独保存。"; return }
+          self.protectedSession = protect
           self.savedRevision = revision
           if revision == self.sessionRevision, self.ownsCheckpoint || self.recoveryTask != nil { self.clearRecoverySnapshot() }
           self.sessionFileURL = url
@@ -862,16 +882,21 @@ final class AppStore: ObservableObject {
         let worker = Task.detached(priority: .utility) {
           let handle = try FileHandle(forReadingFrom: url)
           defer { try? handle.close() }
-          let data = try handle.read(upToCount: CaptureSessionCodec.maximumFileBytes + 1) ?? Data()
+          let data = try handle.read(upToCount: SessionEnvelope.limit + 1) ?? Data()
           try Task.checkCancellation()
-          return try CaptureSessionCodec.flows(from: data)
+          if SessionEnvelope.encrypted(data) {
+            guard let password = await self?.sessionPassword(creating: false) else { throw CancellationError() }
+            return (try CaptureSessionCodec.flows(from: SessionEnvelope.open(data, password: password)), true)
+          }
+          return (try CaptureSessionCodec.flows(from: data), false)
         }
         let result = await withTaskCancellationHandler { await worker.result } onCancel: { worker.cancel() }
         guard !Task.isCancelled, let self else { return }
         self.isSessionBusy = false
         self.sessionTask = nil
         switch result {
-        case .success(let restored):
+        case .success(let document):
+          let (restored, protectedFile) = document
           guard self.state != .running, self.state != .starting, self.state != .stopping else {
             self.notice = "抓包已启动，取消替换会话以保留新记录。"
             return
@@ -880,12 +905,14 @@ final class AppStore: ObservableObject {
           // then; the UI-only clear guard must not turn replacement into append.
           self.resetSession()
           self.installSession(restored)
+          self.protectedSession = protectedFile
           self.sessionFileURL = url
           self.savedRevision = self.sessionRevision
           self.rememberSession(url)
           self.search = ""; self.methodFilter = ""; self.statusFilter = ""; self.hostFilter = ""; self.protocolFilter = ""
           self.annotationFilter = .all
           self.notice = "已打开 \(restored.count) 条记录，正文保留预算为 \(self.limits.body) MiB。"
+        case .failure(let error) where error is CancellationError: break
         case .failure(let error): self.notice = "打开会话失败：\(error.localizedDescription)"
         }
       }

@@ -27,6 +27,9 @@ struct StarRaftApp: App {
         Button("代理规则…") { store.showProxySettings = true }
           .keyboardShortcut(",", modifiers: [.command])
         Divider()
+        Button("加密保存会话…") { store.saveSession(encrypt: true) }
+        Button("仅保存收藏…") { store.saveSession(favoritesOnly: true) }
+        Button("保存不含正文和消息的副本…") { store.saveSession(omitBodies: true) }
         Button("保存会话…") { store.saveSession() }
           .keyboardShortcut("s", modifiers: [.command])
           .disabled(store.flows.isEmpty || store.isSessionBusy)
