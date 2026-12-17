@@ -317,3 +317,8 @@ Swift消息模型optional兼容旧会话，按flowID增量合并，普通snapsho
 - `python -m unittest discover -s engine -p 'test_*.py'` 通过 93 项。`python -m portable.app --ui-smoke-test` 验证暂停、恢复、重复请求折叠、标记、工作台和独立详情窗口。Tk 使用本机环境运行。
 - `python scripts/integration_debug_app.py` 用本地 HTTP 服务核对暂停时请求仍转发，恢复后两次相同请求保留在原列表中，开启折叠后只显示一次。`scripts/integration_socket.py`、`scripts/integration_mqtt.py`、`engine/tests/run-session-interop.sh`、`engine/tests/run-runtime-tests.sh` 均通过。
 - 本地 AppKit 布局检查采用 42 条 UNSUBACK，消息视图高度 420、480、820 点，详情工具栏均保留 34 点。尚未在 Windows/Linux 实机验证，也未执行长时间满配额录制压测。
+
+## 2026-12-17 崩溃上报
+
+- 177 项 Swift、98 项 Python 测试通过，Tk 界面自检和引擎运行时测试通过。使用模拟 IPS、Python 隔离子进程未捕获异常和模拟 HTTP 响应验证授权、补报、去重、字段过滤及重试。
+- Swift 与 Python 各两份样本通过本地 SudoThink `crash_validator`。线上只用空对象验证路由，返回 HTTP 422 `invalid app_id`，未提交有效测试事件，未验证生产入库和后台展示。

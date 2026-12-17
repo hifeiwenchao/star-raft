@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 from tkinter import simpledialog
 from portable import session, telemetry
+from portable.crash import CrashReporter
 import shutil
 import sys
 import threading
@@ -88,12 +89,15 @@ class Desktop(LiveTools):
         self.updates = UpdateMenu(root, self.runtime.certificate_path.parent.parent)
         bar = root.nametowidget(str(root.cget('menu')))
         self.telemetry = telemetry.StartupReport(self.limits_path.parent)
+        self.crashes = CrashReporter(self.limits_path.parent, self.updates.version)
+        self.crash_consent = tk.BooleanVar()
         file_menu = tk.Menu(bar, tearoff=False)
         file_menu.add_command(label='打开会话…', command=self.open_session)
         file_menu.add_command(label='保存会话…', command=self.save_session)
         file_menu.add_command(label='加密保存会话…', command=lambda: self.save_session(True))
         file_menu.add_command(label='导出当前消息 JSON…', command=self.export_messages)
         file_menu.add_command(label='导出当前消息 CSV…', command=lambda: self.export_messages(True))
+        file_menu.add_checkbutton(label="发送崩溃与异常报告", variable=self.crash_consent, command=self.toggle_crashes)
         self.live_menu(bar)
         bar.insert_cascade(0, label='文件', menu=file_menu)
         self.protected = False
@@ -103,6 +107,17 @@ class Desktop(LiveTools):
         self.configure_state("stopped")
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.after(40, self.poll)
+
+    def toggle_crashes(self):
+        enabled = self.crash_consent.get()
+        if enabled and not messagebox.askyesno("崩溃与异常报告", "允许向 www.feiwenchao.com 发送随机安装标识、版本、系统、异常时间、类型、退出码和程序模块行号？不含抓包内容。报告最多暂存 7 天，关闭后清除待发报告。", parent=self.root):
+            self.crash_consent.set(False)
+            return
+        try:
+            self.crashes.set_enabled(enabled)
+        except (OSError, ValueError):
+            self.crash_consent.set(self.crashes.enabled)
+            messagebox.showerror("崩溃与异常报告", "无法保存授权设置，请检查本地目录权限。", parent=self.root)
 
     def save_session(self, protect=False):
         if not self.model.flows:
@@ -348,6 +363,8 @@ class Desktop(LiveTools):
         any_evicted = False
         for event, size in events:
             if event["type"] == "runtimeState":
+                if event["state"] == "failed" and "exitCode" in event:
+                    self.crashes.capture(None, code=event["exitCode"])
                 self.configure_state(event["state"])
                 self.status.set(event.get("message") or {"running": "抓包中", "starting": "正在启动",
                                 "stopped": "已停止", "failed": "启动失败"}.get(self.state, self.state))
@@ -679,6 +696,7 @@ class Desktop(LiveTools):
     def close(self):
         self.closing = True
         self.telemetry.cancel.set()
+        self.crashes.cancel.set()
         self.updates.cancel.set()
         self.root.withdraw()
         try:
@@ -753,6 +771,9 @@ def main():
         finally:
             app.close()
         return
+    app.crashes.launch()
+    app.crash_consent.set(app.crashes.enabled)
+    app.crashes.install(root)
     app.toggle_proxy()
     app.updates.schedule()
     app.telemetry.launch(app.updates.version)

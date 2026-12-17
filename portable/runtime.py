@@ -170,6 +170,9 @@ class CaptureRuntime:
                 self._process = self._reader = None
                 if reason == "stop":
                     self._state("stopped")
+                elif self._ready and not reason:
+                    self._callback(dict(type="runtimeState", state="failed", exitCode=code,
+                                        message=diagnostic or f"引擎已退出（{code}）。"))
                 else:
                     self._state("failed", reason or diagnostic or f"引擎已退出（{code}）。")
 

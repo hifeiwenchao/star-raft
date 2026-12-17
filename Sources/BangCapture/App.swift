@@ -23,6 +23,7 @@ struct StarRaftApp: App {
           .keyboardShortcut("c", modifiers: [.command, .shift]).disabled(store.selectedFlow == nil)
       }
       CommandGroup(after: .appInfo) {
+        CrashConsent(reporter: store.crashes)
         Button("检查更新…") { UpdateController.shared.check() }
       }
       CommandMenu("抓包") {
@@ -87,6 +88,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
   func applicationDidFinishLaunching(_ notification: Notification) {
     NSApp.setActivationPolicy(.regular)
     NSApp.activate(ignoringOtherApps: true)
+    AppStore.shared.crashes.launch()
     AppStore.shared.startCaptureOnLaunch()
     UpdateController.shared.schedule()
     let version = UpdateController.installedVersion
@@ -113,5 +115,22 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
       } else { sender.reply(toApplicationShouldTerminate: false) }
     }
     return .terminateLater
+  }
+}
+
+private struct CrashConsent: View {
+  @ObservedObject var reporter: CrashReporter
+  var body: some View {
+    Toggle("发送崩溃与异常报告", isOn: Binding(get: { reporter.enabled }, set: { enabled in
+      if enabled {
+        let panel = NSAlert()
+        panel.messageText = "允许星舟发送崩溃与异常报告？"
+        panel.informativeText = "将向 www.feiwenchao.com 发送随机安装标识、版本、系统、异常时间、类型、退出码及程序内堆栈偏移，不含抓包内容。报告最多暂存 7 天，关闭后清除待发报告。"
+        panel.addButton(withTitle: "允许")
+        panel.addButton(withTitle: "取消")
+        guard panel.runModal() == .alertFirstButtonReturn else { return }
+      }
+      do { try reporter.setEnabled(enabled) } catch { NSAlert(error: error).runModal() }
+    }))
   }
 }

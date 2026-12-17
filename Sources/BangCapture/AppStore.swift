@@ -168,6 +168,7 @@ final class AppStore: ObservableObject {
   }
   @Published private(set) var recentHandshakeErrors: [String] = []
   private let engine = CaptureEngine()
+  let crashes: CrashReporter
 
   func resendSocketMessage(flowID: String, kind: String, data: Data) throws {
     guard flows.first(where: { $0.id == flowID })?.webSocket?.state == "open" else {
@@ -189,6 +190,7 @@ final class AppStore: ObservableObject {
     limits = Retention.load(preferences)
     flowStore = limits.store
     self.certificateDirectory = certificateDirectory
+    crashes = CrashReporter(directory: certificateDirectory)
     port = preferences.object(forKey: "proxyPort") as? Int ?? 8080
     enginePath = preferences.string(forKey: "enginePath") ?? ""
     archiveEnabled = preferences.bool(forKey: "archiveEnabled")
@@ -198,6 +200,9 @@ final class AppStore: ObservableObject {
     recentSessionURLs = (preferences.stringArray(forKey: "recentSessionPaths") ?? []).prefix(10).map { URL(fileURLWithPath: $0) }
     refreshAddresses()
     loadProxySettings()
+    engine.onUnexpectedExit = { [weak self] code in
+      self?.crashes.engineExited(code, version: UpdateController.installedVersion)
+    }
     engine.onEvent = { [weak self] event in
       guard let self else { return }
       if event.type == "breakpoint", let breakpoint = PendingBreakpoint(event: event) {

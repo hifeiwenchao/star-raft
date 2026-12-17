@@ -11,6 +11,7 @@ public enum EngineState: Equatable, Sendable {
 @MainActor public final class CaptureEngine {
   public var onEvent: ((CaptureEvent) -> Void)?
   public var onState: ((EngineState) -> Void)?
+  public var onUnexpectedExit: ((Int32) -> Void)?
   public private(set) var state: EngineState = .stopped { didSet { onState?(state) } }
   public private(set) var lastDiagnostic = ""
   private var process: Process?
@@ -237,7 +238,9 @@ public enum EngineState: Equatable, Sendable {
     switch previous {
     case .stopping: state = .stopped
     case .failed: break
-    default: state = .failed("代理进程意外退出（\(child.terminationStatus)）。\(lastDiagnostic)")
+    default:
+      if previous == .running { onUnexpectedExit?(child.terminationStatus) }
+      state = .failed("代理进程意外退出（\(child.terminationStatus)）。\(lastDiagnostic)")
     }
   }
 
