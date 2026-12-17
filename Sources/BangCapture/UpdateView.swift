@@ -4,9 +4,6 @@ import SwiftUI
 
 struct UpdateView: View {
   @ObservedObject var controller: UpdateController
-  @State private var editing = false
-  @State private var draft = ""
-  private var source: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
@@ -14,20 +11,12 @@ struct UpdateView: View {
         Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 56, height: 56)
         VStack(alignment: .leading, spacing: 4) {
           Text(title).font(.title2.bold())
-          Text("当前版本  \(UpdateController.installedVersion)  ·  \(URL(string: controller.source)?.host ?? "")")
-            .foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(controller.source)
+          Text("当前版本  \(UpdateController.installedVersion)").foregroundStyle(.secondary)
         }
       }
       content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
       Divider()
-      HStack {
-        Toggle("每天自动检查更新", isOn: $controller.automatic).toggleStyle(.checkbox)
-        Spacer()
-        Button("设置更新源…") {
-          draft = controller.source
-          editing = true
-        }.buttonStyle(.link).disabled(downloading)
-      }
+      Toggle("每天自动检查更新", isOn: $controller.automatic).toggleStyle(.checkbox)
       HStack {
         if case .available(let release) = controller.state {
           Button("跳过此版本") { controller.close(skipping: release.version) }
@@ -36,27 +25,6 @@ struct UpdateView: View {
         actions
       }
     }.padding(20).frame(width: 480, height: 340)
-      .sheet(isPresented: $editing) {
-        VStack(alignment: .leading, spacing: 12) {
-          Text("更新源").font(.headline)
-          Text("填写可信的 HTTPS 更新清单地址。安装包将从同一目录下载。")
-          TextField("https://…/latest.json", text: $draft)
-          HStack {
-            Button("恢复默认") { draft = ReleaseUpdate.defaultSource }
-            Spacer()
-            Button("取消") { editing = false }.keyboardShortcut(.cancelAction)
-            Button("保存并检查") {
-              editing = false
-              controller.changeSource(source)
-            }.disabled(!ReleaseUpdate.validSource(source)).keyboardShortcut(.defaultAction)
-          }
-        }.padding(20).frame(width: 425)
-      }
-  }
-
-  private var downloading: Bool {
-    if case .downloading = controller.state { return true }
-    return false
   }
 
   private var title: String {

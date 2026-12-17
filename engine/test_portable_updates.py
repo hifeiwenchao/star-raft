@@ -65,6 +65,15 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(result.read_bytes(), self.content)
         self.assertEqual(progress[-1], len(self.content))
 
+    def test_legacy_source_is_ignored_without_resetting_preferences(self):
+        path = self.folder / 'updates.json'
+        path.write_text(json.dumps(dict(source='https://example.test/latest.json', automatic=False,
+                                        skipped='1.2.0', checked=123)), encoding='utf-8')
+        prefs = updates.Preferences.load(path)
+        self.assertEqual(prefs, updates.Preferences(automatic=False, skipped='1.2.0', checked=123))
+        prefs.save(path)
+        self.assertNotIn('source', json.loads(path.read_text(encoding='utf-8')))
+
     def test_persist_skip_and_check_period(self):
         path = self.folder / 'settings.json'
         prefs = updates.Preferences(skipped='1.1.0', checked=100)

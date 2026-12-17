@@ -17,7 +17,9 @@ class TelemetryTests(unittest.TestCase):
         self.client = StartupReport(self.root)
 
     @patch('portable.telemetry.post')
-    def test_opt_in_and_identity(self, post):
+    def test_opt_out_and_identity(self, post):
+        self.assertTrue(self.client.enabled)
+        self.client.configure(False)
         self.client.launch('1.0.0')
         self.assertFalse(self.client.id_path.exists())
         post.assert_not_called()
@@ -35,6 +37,16 @@ class TelemetryTests(unittest.TestCase):
         self.client.configure(False)
         self.assertFalse(StartupReport(self.root).report('1.2.0'))
         self.assertEqual(post.call_count, 2)
+
+    def test_default_and_legacy_preference(self):
+        value = self.client.installation()
+        self.assertTrue(StartupReport(self.root).enabled)
+        self.client.id_path.rename(self.client.legacy_id)
+        legacy = StartupReport(self.root)
+        self.assertFalse(legacy.enabled)
+        legacy.configure(True)
+        self.assertTrue(StartupReport(self.root).enabled)
+        self.assertEqual(legacy.installation(), value)
 
     def test_concurrent_creation(self):
         with ThreadPoolExecutor(8) as pool:

@@ -109,7 +109,8 @@ class Desktop:
         self.updates = UpdateMenu(root, self.runtime.certificate_path.parent.parent)
         bar = root.nametowidget(str(root.cget('menu')))
         self.telemetry = telemetry.StartupReport(self.limits_path.parent)
-        self.updates.menu.add_command(label='使用统计…', command=self.configure_telemetry)
+        self.statistics = tk.BooleanVar(value=self.telemetry.enabled)
+        self.updates.menu.add_checkbutton(label='使用统计', variable=self.statistics, command=self.configure_telemetry)
         file_menu = tk.Menu(bar, tearoff=False)
         file_menu.add_command(label='打开会话…', command=self.open_session)
         file_menu.add_command(label='保存会话…', command=self.save_session)
@@ -126,15 +127,11 @@ class Desktop:
         root.after(40, self.poll)
 
     def configure_telemetry(self):
-        enabled = self.telemetry.enabled
-        action = '关闭' if enabled else '开启'
-        text = ('当前已' + ('开启' if enabled else '关闭') + '。开启后从下次启动起向 www.feiwenchao.com 发送应用标识、版本、系统类型、随机安装 ID 和启动事件 ID，用于统计安装、启动和日活。'
-                '\n\n不发送抓包内容。事件明细保留 30 天，安装记录和每日活动长期保留。可在此关闭并取消待发送事件。\n\n是否' + action + '使用统计？')
-        if messagebox.askyesno('使用统计', text, parent=self.root, default='no'):
-            try:
-                self.telemetry.configure(not enabled)
-            except (ValueError, OSError):
-                messagebox.showerror('使用统计', '无法保存设置，请检查本地数据目录。', parent=self.root)
+        try:
+            self.telemetry.configure(self.statistics.get())
+        except OSError:
+            self.statistics.set(self.telemetry.enabled)
+            messagebox.showerror('使用统计', '无法保存设置，请检查本地数据目录。', parent=self.root)
 
     def save_session(self, protect=False):
         if not self.model.flows:

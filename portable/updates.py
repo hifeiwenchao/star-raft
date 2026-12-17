@@ -43,7 +43,7 @@ def https_url(url):
     parts = urlsplit(url)
     if (parts.scheme != 'https' or not parts.hostname or not parts.path or parts.path.endswith("/") or parts.username is not None or parts.port == 0
             or parts.fragment or not url.isascii() or '\\' in url or any(ord(c) <= 32 for c in url)):
-        raise ValueError('请填写有效的 HTTPS 更新源地址。')
+        raise ValueError('更新服务地址无效。')
     return url
 
 
@@ -60,17 +60,16 @@ def fetch(url):
     except HTTPError as error:
         error.close()
         if error.code == 404:
-            raise ValueError("更新源尚未发布更新清单或安装包，请稍后重试。") from None
-        raise ValueError(f"更新源返回 HTTP {error.code}，请稍后重试。") from None
+            raise ValueError("暂时无法获取更新清单或安装包，请稍后重试。") from None
+        raise ValueError(f"更新服务返回 HTTP {error.code}，请稍后重试。") from None
     if response.status != 200:
         response.close()
-        raise ValueError(f"更新源返回 HTTP {response.status}，请稍后重试。")
+        raise ValueError(f"更新服务返回 HTTP {response.status}，请稍后重试。")
     return response
 
 
 @dataclass
 class Preferences:
-    source: str = DEFAULT_SOURCE
     automatic: bool = True
     skipped: str = ''
     checked: int = 0
@@ -78,8 +77,12 @@ class Preferences:
     @classmethod
     def load(cls, path):
         try:
-            prefs = cls(**json.loads(path.read_text(encoding='utf-8')))
-            if (isinstance(prefs.source, str) and https_url(prefs.source) and type(prefs.automatic) is bool
+            saved = json.loads(path.read_text(encoding='utf-8'))
+            if not isinstance(saved, dict):
+                return cls()
+            saved.pop('source', None)  # Ignore legacy custom URLs, preserve automatic and skip settings.
+            prefs = cls(**saved)
+            if (type(prefs.automatic) is bool
                     and type(prefs.checked) is int and isinstance(prefs.skipped, str)):
                 return prefs
         except (OSError, ValueError, TypeError, RecursionError):

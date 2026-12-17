@@ -23,7 +23,6 @@ final class UpdateController: NSObject, ObservableObject, NSWindowDelegate {
       schedule()
     }
   }
-  @Published private(set) var source: String
   private let defaults: UserDefaults
   private var window: NSWindow?
   private var timer: Task<Void, Never>?
@@ -36,7 +35,6 @@ final class UpdateController: NSObject, ObservableObject, NSWindowDelegate {
     self.defaults = defaults
     self.lookup = lookup
     automatic = defaults.object(forKey: "updates.auto") as? Bool ?? true
-    source = defaults.string(forKey: "updates.source") ?? ReleaseUpdate.defaultSource
   }
 
   func schedule() {
@@ -56,14 +54,6 @@ final class UpdateController: NSObject, ObservableObject, NSWindowDelegate {
     }
   }
 
-  func changeSource(_ value: String) {
-    guard ReleaseUpdate.validSource(value) else { return }
-    source = value
-    defaults.set(value, forKey: "updates.source")
-    defaults.removeObject(forKey: "updates.skipped")
-    check()
-  }
-
   func check(manual: Bool = true) {
     if case .downloading = state { show(); return }
     cancel()
@@ -73,7 +63,7 @@ final class UpdateController: NSObject, ObservableObject, NSWindowDelegate {
     schedule()
     operation = Task {
       do {
-        let result = try await lookup(source, Self.installedVersion)
+        let result = try await lookup(ReleaseUpdate.defaultSource, Self.installedVersion)
         guard !Task.isCancelled else { return }
         if let release = result {
           state = .available(release)

@@ -17,11 +17,11 @@ Windows 和 Linux 版提供请求树、搜索、请求与响应查看、WebSocke
 
 macOS 在「星舟 → 检查更新」中操作，Windows 和 Linux 在「帮助 → 检查更新」中操作。默认每天自动检查一次。可查看更新说明、跳过当前版本或稍后提醒。手动检查仍会显示跳过的版本。下载通过大小和 SHA-256 校验后，macOS 打开 DMG，Windows 和 Linux 打开压缩包所在目录。保存会话并退出旧版后再手动替换。
 
-默认使用本仓库的 GitHub Releases。可在 macOS 检查窗口或 Windows 和 Linux 的「帮助 → 更新设置」里关闭自动检查或更换 HTTPS 更新源。详见[发布与更新](docs/UPDATES.md)。
+可在 macOS 检查窗口或 Windows 和 Linux 的「帮助 → 更新设置」里开启或关闭自动检查。详见[发布与更新](docs/UPDATES.md)。
 
 ## 可选使用统计
 
-使用统计默认关闭。macOS 在「星舟 → 使用统计…」，Windows 和 Linux 在「帮助 → 使用统计…」中开启或关闭。从开启后的下一次启动起，桌面主进程每次启动异步发送一条 `startup`。关闭后取消待发事件，保留随机安装 ID 供重新开启时复用。
+使用统计默认开启，保留旧版已明确关闭的选择。macOS 在「星舟 → 使用统计」，Windows 和 Linux 在「帮助 → 使用统计」中切换。开启期间，桌面主进程每次启动异步发送一条 `startup`。关闭后取消待发事件，保留随机安装 ID 供重新开启时复用。
 
 - 发送至 `POST https://www.feiwenchao.com/api/telemetry/v1/report`。请求仅含 `app_id`（`star-raft`）、`installation_id`、`event_id`、`event`、`version` 和 `os`。不发送抓包内容、设备序列号、账号或文件路径。
 - 服务端按首次收到有效启动的安装 ID 统计安装量，按事件 ID 去重，按上海自然日计算活跃安装实例。统计仅覆盖开启功能且成功上报的实例。跨天连续运行不会额外产生启动事件。按接口约定，事件明细保留 30 天，安装记录和每日活动长期保留。

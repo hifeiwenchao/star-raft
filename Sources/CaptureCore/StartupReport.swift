@@ -4,20 +4,22 @@ public struct StartupReport: Sendable {
   private let directory: URL
   private var consent: URL { directory.appendingPathComponent("enabled") }
   public init(directory: URL) { self.directory = directory.appendingPathComponent("telemetry") }
-  public var enabled: Bool { (try? Data(contentsOf: consent)) == Data("yes".utf8) }
+  // Older versions removed the enabled flag on opt-out but kept the installation ID.
+  private var legacyID: URL { directory.appendingPathComponent("installation") }
+  public var enabled: Bool {
+    do { return try Data(contentsOf: consent) == Data("yes".utf8) }
+    catch CocoaError.fileReadNoSuchFile { return !FileManager.default.fileExists(atPath: legacyID.path) }
+    catch { return false }
+  }
 
   public func configure(_ enabled: Bool) throws {
-    if enabled {
-      _ = try installation()
-      try Data("yes".utf8).write(to: consent, options: .atomic)
-    } else if FileManager.default.fileExists(atPath: consent.path) {
-      try FileManager.default.removeItem(at: consent)
-    }
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    try Data((enabled ? "yes" : "no").utf8).write(to: consent, options: .atomic)
   }
 
   func installation() throws -> String {
     let fm = FileManager.default
-    let target = directory.appendingPathComponent("installation")
+    let target = fm.fileExists(atPath: legacyID.path) ? legacyID : directory.appendingPathComponent("installation-v2")
     if !fm.fileExists(atPath: target.path) {
       try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
       let temp = directory.appendingPathComponent(UUID().uuidString)

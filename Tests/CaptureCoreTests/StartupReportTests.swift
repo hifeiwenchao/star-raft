@@ -18,8 +18,24 @@ final class StartupReportTests: XCTestCase {
     XCTAssertEqual(ids.count, 1)
   }
 
+  func testLegacyOptOutAndFreshInstall() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let report = StartupReport(directory: root)
+    XCTAssertTrue(report.enabled)
+    let id = try report.installation()
+    XCTAssertTrue(StartupReport(directory: root).enabled)
+    let folder = root.appendingPathComponent("telemetry")
+    try FileManager.default.moveItem(at: folder.appendingPathComponent("installation-v2"), to: folder.appendingPathComponent("installation"))
+    XCTAssertFalse(report.enabled)
+    try report.configure(true)
+    XCTAssertTrue(report.enabled)
+    XCTAssertEqual(try report.installation(), id)
+  }
+
   func testConsentAndRetry() async throws {
     let report = makeReport()
+    try report.configure(false)
     XCTAssertFalse(report.enabled)
     var requests = [URLRequest]()
     var delays = [Double]()

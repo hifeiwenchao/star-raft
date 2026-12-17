@@ -67,24 +67,14 @@ class UpdateMenu:
         content = ttk.Frame(window, padding=16)
         content.pack(fill='both', expand=True)
         auto = tk.BooleanVar(value=self.prefs.automatic)
-        url = tk.StringVar(value=self.prefs.source)
         ttk.Label(content, text=f'星舟 {self.version}').pack(anchor='w')
         ttk.Checkbutton(content, text='每 24 小时自动检查更新', variable=auto).pack(anchor='w', pady=10)
-        ttk.Label(content, text='更新源（HTTPS 地址，指向 latest.json）').pack(anchor='w')
-        ttk.Entry(content, textvariable=url, width=64).pack(fill='x', pady=6)
 
         def apply():
-            try:
-                source = updates.https_url(url.get().strip())
-            except ValueError as error:
-                messagebox.showerror('更新源无效', str(error), parent=window)
-                return
-            prefs = self.prefs if source == self.prefs.source else updates.Preferences(source=source)
-            if self.save(replace(prefs, automatic=auto.get())):
+            if self.save(replace(self.prefs, automatic=auto.get())):
                 window.destroy()
                 self.schedule()
 
-        ttk.Button(content, text='恢复默认地址', command=lambda: url.set(updates.DEFAULT_SOURCE)).pack(side='left')
         ttk.Button(content, text='保存', command=apply).pack(side='right')
         ttk.Button(content, text='取消', command=window.destroy).pack(side='right', padx=6)
 
@@ -119,7 +109,6 @@ class UpdateMenu:
         self.busy = True
         self.menu.entryconfigure(0, state='disabled', label='正在检查更新…')
         self.menu.entryconfigure(1, state='disabled')
-        source = self.prefs.source
         waiting = None
         if manual:
             waiting = tk.Toplevel(self.root)
@@ -145,7 +134,7 @@ class UpdateMenu:
             elif manual or release.version != self.prefs.skipped:
                 self.offer(release)
 
-        self.run(lambda _: updates.check(source, self.version), finish)
+        self.run(lambda _: updates.check(updates.DEFAULT_SOURCE, self.version), finish)
 
     def change_auto(self, auto):
         if self.save(replace(self.prefs, automatic=auto.get())):

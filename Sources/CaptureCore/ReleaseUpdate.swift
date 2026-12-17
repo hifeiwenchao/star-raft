@@ -31,10 +31,10 @@ private enum UpdateError: LocalizedError {
   case invalidSource, invalidManifest, unavailable, status(Int), verification
   var errorDescription: String? {
     switch self {
-    case .invalidSource: return "请输入有效的 HTTPS 更新清单地址。"
+    case .invalidSource: return "更新服务地址无效。"
     case .invalidManifest: return "更新清单无效，或缺少对应此 Mac 的安装包。"
-    case .unavailable: return "更新源尚未发布更新清单或安装包，请稍后重试。"
-    case .status(let code): return "更新源返回 HTTP \(code)，请稍后重试。"
+    case .unavailable: return "尚未发布更新清单或安装包，请稍后重试。"
+    case .status(let code): return "更新服务返回 HTTP \(code)，请稍后重试。"
     case .verification: return "安装包大小或 SHA-256 校验失败，已取消打开。请重新下载。"
     }
   }

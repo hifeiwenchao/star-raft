@@ -1,4 +1,4 @@
-"""Opt-in, process-local startup reporting. No event queue on disk."""
+"""Process-local startup reporting. No event queue on disk."""
 import http.client
 import json
 import math
@@ -26,7 +26,8 @@ def post(body):
 class StartupReport:
     def __init__(self, directory):
         self.directory = directory / 'telemetry'
-        self.id_path = self.directory / 'installation'
+        self.legacy_id = self.directory / 'installation'
+        self.id_path = self.legacy_id if self.legacy_id.exists() else self.directory / 'installation-v2'
         self.consent = self.directory / 'enabled'
         self.cancel = threading.Event()
         self.started = False
@@ -35,6 +36,9 @@ class StartupReport:
     def enabled(self):
         try:
             return self.consent.read_bytes() == b'yes'
+        except FileNotFoundError:
+            # Legacy opt-out removed the flag but retained the original ID.
+            return not self.legacy_id.exists()
         except OSError:
             return False
 
@@ -57,12 +61,16 @@ class StartupReport:
         return value
 
     def configure(self, enabled):
-        if enabled:
-            self.installation()
-            self.consent.write_bytes(b'yes')
-        else:
+        if not enabled:
             self.cancel.set()
-            self.consent.unlink(missing_ok=True)
+        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=self.directory, delete=False) as temp:
+            temp.write(b'yes' if enabled else b'no')
+        try:
+            os.replace(temp.name, self.consent)
+        finally:
+            if os.path.exists(temp.name):
+                os.unlink(temp.name)
 
     def launch(self, version):
         if self.started:
