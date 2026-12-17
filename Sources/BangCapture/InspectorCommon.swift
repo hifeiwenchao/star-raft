@@ -2,7 +2,7 @@ import AppKit
 import CaptureCore
 import SwiftUI
 
-struct InspectorRow: Identifiable, Sendable {
+struct InspectorRow: Identifiable, Sendable, Equatable {
   let id: String
   let name: String
   let value: String
@@ -14,22 +14,90 @@ enum InspectorPreview {
   }
 }
 
-/// Native tables keep rows compact and virtualize scrolling rather than sizing every value.
-struct InspectorKeyValueTable: View {
+/// Route the first drag to the text field before NSTableView starts row selection.
+private final class InspectorTableView: NSTableView {
+  override func menu(for event: NSEvent) -> NSMenu? {
+    field(at: event)?.menu ?? super.menu(for: event)
+  }
+
+  private func field(at event: NSEvent) -> NSTextField? {
+    let point = convert(event.locationInWindow, from: nil)
+    let row = row(at: point), column = column(at: point)
+    guard row >= 0, column >= 0 else { return nil }
+    return view(atColumn: column, row: row, makeIfNecessary: false) as? NSTextField
+  }
+
+  override func mouseDown(with event: NSEvent) {
+    if let field = field(at: event) {
+      field.mouseDown(with: event)
+    } else {
+      super.mouseDown(with: event)
+    }
+  }
+}
+
+struct InspectorKeyValueTable: NSViewRepresentable {
   @EnvironmentObject var store: AppStore
   let rows: [InspectorRow]
-  var body: some View {
-    Table(rows) {
-      TableColumn("Name") { row in
-        Text(verbatim: InspectorPreview.text(row.name)).lineLimit(1)
-          .contextMenu { Button("复制名称") { store.copy(row.name) } }
-      }.width(min: 110, ideal: 175, max: 260)
-      TableColumn("Value") { row in
-        Text(verbatim: InspectorPreview.text(row.value)).lineLimit(1)
-          .contextMenu { Button("复制完整值") { store.copy(row.value) } }
-      }.width(min: 160, ideal: 600)
-    }.tableStyle(.inset(alternatesRowBackgrounds: true))
-      .font(.system(size: 12))
+
+  func makeCoordinator() -> Coordinator { Coordinator(store: store) }
+
+  func makeNSView(context: Context) -> NSScrollView {
+    let scroll = NSScrollView()
+    scroll.hasVerticalScroller = true
+    scroll.hasHorizontalScroller = true
+    let table = InspectorTableView()
+    table.style = .inset
+    table.usesAlternatingRowBackgroundColors = true
+    table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
+    for title in ["Name", "Value"] {
+      let column = NSTableColumn(identifier: .init(title))
+      column.title = title
+      column.minWidth = title == "Name" ? 110 : 160
+      column.width = title == "Name" ? 175 : 600
+      if title == "Name" { column.maxWidth = 260 }
+      table.addTableColumn(column)
+    }
+    table.delegate = context.coordinator
+    table.dataSource = context.coordinator
+    scroll.documentView = table
+    return scroll
+  }
+
+  func updateNSView(_ scroll: NSScrollView, context: Context) {
+    guard context.coordinator.rows != rows else { return }
+    context.coordinator.rows = rows
+    (scroll.documentView as? NSTableView)?.reloadData()
+  }
+
+  @MainActor final class Coordinator: NSObject, NSTableViewDelegate, NSTableViewDataSource {
+    let store: AppStore
+    var rows: [InspectorRow] = []
+    init(store: AppStore) { self.store = store }
+    func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
+
+    func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
+      guard let id = column?.identifier else { return nil }
+      let name = id.rawValue == "Name"
+      let text = name ? rows[row].name : rows[row].value
+      let field = tableView.makeView(withIdentifier: id, owner: self) as? NSTextField ?? NSTextField(labelWithString: "")
+      field.identifier = id
+      field.isSelectable = true
+      field.font = .systemFont(ofSize: 12)
+      field.usesSingleLineMode = true
+      field.lineBreakMode = .byTruncatingTail
+      field.stringValue = InspectorPreview.text(text)
+      let menu = NSMenu()
+      let item = menu.addItem(withTitle: name ? "复制名称" : "复制完整值", action: #selector(copyFull(_:)), keyEquivalent: "")
+      item.target = self
+      item.representedObject = text
+      field.menu = menu
+      return field
+    }
+
+    @objc private func copyFull(_ item: NSMenuItem) {
+      if let text = item.representedObject as? String { store.copy(text) }
+    }
   }
 }
 
