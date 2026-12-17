@@ -37,7 +37,7 @@ struct SocketMessagesView: View {
       messageSearch
       messageActions
       messageSplit
-      Text("每连接最多保留 \(store.limits.count) 条 / \(store.limits.perFlow) MiB，所有连接共享 \(store.limits.total) MiB 消息预算；单条最多捕获 64 KiB。")
+      Text("每连接最多保留 \(store.limits.count) 条 / \(store.limits.perFlow) MiB，所有连接共享 \(store.limits.total) MiB 消息预算；单条最多捕获 \(SocketMessage.maximumBytes / 1024) KiB。")
         .font(.system(size: 10)).foregroundStyle(.secondary)
         .padding(.horizontal, 10).padding(.vertical, 5).frame(maxWidth: .infinity, alignment: .leading).background(.bar)
     }

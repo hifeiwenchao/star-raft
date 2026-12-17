@@ -82,7 +82,7 @@ class EventInbox:
 
 
 class CaptureModel:
-    def __init__(self, max_flows=2000, budget=64 * 1024 * 1024, max_messages=500, per_flow=4 * 1024 * 1024):
+    def __init__(self, max_flows=5000, budget=96 * 1024 * 1024, max_messages=2000, per_flow=8 * 1024 * 1024):
         self.max_flows = max_flows
         self.max_messages = max_messages
         self.per_flow = per_flow

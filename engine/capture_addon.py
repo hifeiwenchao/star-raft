@@ -25,7 +25,10 @@ from email.message import Message
 
 
 MAX_BODY = 1024 * 1024
-MAX_SOCKET_MESSAGE = 64 * 1024
+MAX_SOCKET_MESSAGE = 128 * 1024
+MAX_SOCKET_COMMAND = 192 * 1024
+MAX_MQTT_CONNECTIONS = 32
+MAX_MQTT_PREVIEW = 16 * 1024
 
 
 class MQTTDecoder:
@@ -34,7 +37,7 @@ class MQTTDecoder:
              6: "PUBREL", 7: "PUBCOMP", 8: "SUBSCRIBE", 9: "SUBACK", 10: "UNSUBSCRIBE",
              11: "UNSUBACK", 12: "PINGREQ", 13: "PINGRESP", 14: "DISCONNECT", 15: "AUTH"}
 
-    def __init__(self, maximum=256 * 1024):
+    def __init__(self, maximum=512 * 1024):
         self.maximum = maximum
         self.buffers = {True: bytearray(), False: bytearray()}
         self.skip = {True: 0, False: 0}
@@ -99,7 +102,7 @@ class MQTTDecoder:
                 total = header + size
                 if total > self.maximum:
                     result.append({"packetType": self.NAMES.get(buffer[0] >> 4, "INVALID"),
-                                   "error": "MQTT packet exceeds 256 KiB inspection limit"})
+                                   "error": f"MQTT packet exceeds {self.maximum} byte inspection limit"})
                     consumed = min(total, len(buffer))
                     del buffer[:consumed]
                     self.skip[from_client] = total - consumed
@@ -156,13 +159,13 @@ class MQTTDecoder:
                 position += 2
             if self.version == 5:
                 position = self.properties(data, position)
-            payload = data[position:position + 4096]
+            payload = data[position:position + MAX_MQTT_PREVIEW]
             try:
                 result["payloadText"] = payload.decode("utf-8")
             except UnicodeDecodeError:
                 result["payloadBase64"] = base64.b64encode(payload).decode("ascii")
-            if len(data) - position > 4096:
-                warning = "MQTT payload preview truncated to 4096 bytes"
+            if len(data) - position > MAX_MQTT_PREVIEW:
+                warning = f"MQTT payload preview truncated to {MAX_MQTT_PREVIEW} bytes"
                 result["error"] = f"{result['error']}; {warning}" if "error" in result else warning
         elif kind in (8, 10):
             if len(data) < 2:
@@ -917,9 +920,9 @@ class CaptureAddon:
         for path in islice(self.command_directory.glob("socket-*.json"), 16):
             try:
                 with path.open("rb") as source:
-                    data = source.read(96 * 1024 + 1)
+                    data = source.read(MAX_SOCKET_COMMAND + 1)
                 path.unlink()
-                if len(data) > 96 * 1024:
+                if len(data) > MAX_SOCKET_COMMAND:
                     raise ValueError("命令过大")
                 command = json.loads(data)
                 flow = self.active_sockets.get(command["flowID"])
@@ -1213,7 +1216,7 @@ class CaptureAddon:
                    httpVersion='TLS' if scheme == 'mqtts' else 'TCP', startedAt=time.time(), requestHeaders=[],
                    responseHeaders=[], webSocket=dict(state='open', subprotocol='mqtt'))
         flow.metadata['native_mqtt'] = row
-        if len(self.mqtt_decoders) < 16:
+        if len(self.mqtt_decoders) < MAX_MQTT_CONNECTIONS:
             decoder = MQTTDecoder()
             flow.metadata['capture_mqtt'] = decoder
             self.mqtt_decoders[flow.id] = decoder
@@ -1259,7 +1262,7 @@ class CaptureAddon:
             self.active_sockets[flow.id] = flow
         flow.metadata["capture_ws_sequence"] = 0
         if self._records(flow) and protocol in ("mqtt", "mqttv3.1", "mqttv3.1.1"):
-            if len(self.mqtt_decoders) < 16:
+            if len(self.mqtt_decoders) < MAX_MQTT_CONNECTIONS:
                 decoder = MQTTDecoder()
                 flow.metadata["capture_mqtt"] = decoder
                 self.mqtt_decoders[flow.id] = decoder
@@ -1289,7 +1292,7 @@ class CaptureAddon:
             if decoder is not None:
                 item["mqtt"] = decoder.feed(content, message.from_client)
             elif flow.metadata.pop("capture_mqtt_limit", False):
-                item["mqtt"] = [{"packetType": "LIMIT", "error": "MQTT inspection limited to 16 active connections; raw WebSocket capture continues"}]
+                item["mqtt"] = [{"packetType": "LIMIT", "error": f"MQTT inspection limited to {MAX_MQTT_CONNECTIONS} active connections; raw WebSocket capture continues"}]
             self.writer.submit({"type": "webSocketMessage", "flowID": flow.id, "socketMessage": item})
         # mitmproxy 12.3.1 keeps the current message in a local variable while
         # yielding this hook, then forwards that object's content. Removing list

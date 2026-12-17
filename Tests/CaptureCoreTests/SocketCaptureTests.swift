@@ -56,6 +56,23 @@ final class SocketCaptureTests: XCTestCase {
     SocketMessage(id: id, timestamp: time, fromClient: true, kind: "text", text: text,
       byteCount: text.utf8.count, truncated: false)
   }
+  func testExpandedSocketCapacityAndSessionBoundaries() throws {
+    let store = FlowStore()
+    store.apply(.init(type: "request", flow: .fixture(id: "live")))
+    for i in 0...2000 {
+      store.apply(.init(type: "webSocketMessage", flowID: "live", socketMessage: message(String(i))))
+    }
+    XCTAssertEqual(store.flows.first?.socketMessages?.count, 2000)
+    XCTAssertEqual(store.droppedMessages, 1)
+    var flow = CaptureFlow.fixture(id: "large")
+    let binary = Data(repeating: 255, count: 131072)
+    flow.socketMessages = [message("text", String(repeating: "x", count: 131072)),
+      .init(id: "bytes", timestamp: 1, fromClient: true, kind: "binary", base64: binary.base64EncodedString(), byteCount: binary.count, truncated: false)]
+    XCTAssertEqual(try CaptureSessionCodec.flows(from: CaptureSessionCodec.data(for: [flow])), [flow])
+    flow.socketMessages?[1].base64 = (binary + Data([1])).base64EncodedString()
+    XCTAssertThrowsError(try CaptureSessionCodec.data(for: [flow]))
+  }
+
   func testRollingWindowLookupAndSavedSessionStayInSync() throws {
     let store = FlowStore(maxCount: 2, maxSocketMessages: 500)
     for id in ["evicted", "live", "other"] {

@@ -32,7 +32,7 @@ public struct SocketMessagesReading {
 }
 
 public enum SocketMessagesExport {
-  public static func encode(flow: CaptureFlow, messages: [SocketMessage], count: Int = 500, perFlow: Int = 4, total: Int = 8) throws -> Data {
+  public static func encode(flow: CaptureFlow, messages: [SocketMessage], count: Int = 2000, perFlow: Int = 8, total: Int = 32) throws -> Data {
     struct Document: Encodable {
       let format = "StarRaft.SocketMessages"
       let version = 1
@@ -47,6 +47,6 @@ public enum SocketMessagesExport {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
     return try encoder.encode(Document(flowID: flow.id, url: flow.url, mappedURL: flow.mappedURL,
-      connection: flow.webSocket, droppedMessages: flow.socketDroppedMessages ?? 0, captureLimits: ["messageBytes": 65536, "messagesPerConnection": count, "bytesPerConnection": perFlow << 20, "globalMessageBytes": total << 20], messages: messages))
+      connection: flow.webSocket, droppedMessages: flow.socketDroppedMessages ?? 0, captureLimits: ["messageBytes": SocketMessage.maximumBytes, "messagesPerConnection": count, "bytesPerConnection": perFlow << 20, "globalMessageBytes": total << 20], messages: messages))
   }
 }

@@ -46,9 +46,9 @@ public final class FlowStore {
     return removed
   }
 
-  public init(maxCount: Int = 2000, maxRetainedBodyBytes: Int = 64 * 1024 * 1024,
-    maxSocketMessages: Int = 500, maxSocketBytesPerFlow: Int = 4 * 1024 * 1024,
-    maxRetainedSocketBytes: Int = 8 * 1024 * 1024) {
+  public init(maxCount: Int = 5000, maxRetainedBodyBytes: Int = 64 * 1024 * 1024,
+    maxSocketMessages: Int = 2000, maxSocketBytesPerFlow: Int = 8 * 1024 * 1024,
+    maxRetainedSocketBytes: Int = 32 * 1024 * 1024) {
     self.maxCount = max(0, maxCount)
     self.maxRetainedBodyBytes = max(0, maxRetainedBodyBytes)
     self.maxSocketMessages = max(0, maxSocketMessages)

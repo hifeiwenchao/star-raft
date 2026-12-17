@@ -39,7 +39,7 @@ struct SocketResendEditor: View {
     _value = State(initialValue: message.kind == "text" ? message.text ?? "" : message.base64 ?? "")
   }
   private var payload: Data? {
-    guard value.utf8.count <= 87384 else { return nil }
+    guard value.utf8.count <= SocketMessage.maximumBase64Bytes else { return nil }
     return message.kind == "text" ? Data(value.utf8) : Data(base64Encoded: value)
   }
   var body: some View {
@@ -48,7 +48,7 @@ struct SocketResendEditor: View {
       TextEditor(text: $value).font(.body.monospaced()).border(.secondary.opacity(0.35))
       if let error { Text(error).foregroundStyle(.red) }
       HStack {
-        Text(payload.map { "\($0.count) / 65536 字节" } ?? "格式或长度无效").foregroundStyle(.secondary)
+        Text(payload.map { "\($0.count) / \(SocketMessage.maximumBytes) 字节" } ?? "格式或长度无效").foregroundStyle(.secondary)
         Spacer()
         Button("取消") { dismiss() }
         Button("发送到服务器") {
@@ -57,7 +57,7 @@ struct SocketResendEditor: View {
             try store.resendSocketMessage(flowID: flowID, kind: message.kind, data: payload)
             dismiss()
           } catch { self.error = error.localizedDescription }
-        }.disabled(store.state != .running || (payload?.count ?? Int.max) > 65536
+        }.disabled(store.state != .running || (payload?.count ?? Int.max) > SocketMessage.maximumBytes
           || store.flows.first(where: { $0.id == flowID })?.webSocket?.state != "open")
       }
     }.padding().frame(width: 540, height: 300)

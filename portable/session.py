@@ -105,8 +105,8 @@ def decode(data, password=None):
     document = json.loads(data)
     check(isinstance(document, dict) and document.get('version') == 1 and math.isfinite(document['savedAt']))
     flows = document['flows']
-    check(isinstance(flows, list) and len(flows) <= 10000)
-    model = CaptureModel(max_flows=10000, budget=256 << 20, max_messages=5000, per_flow=32 << 20)
+    check(isinstance(flows, list) and len(flows) <= 20000)
+    model = CaptureModel(max_flows=20000, budget=256 << 20, max_messages=10000, per_flow=32 << 20)
     for row in flows:
         strings(row, 'id url mappedURL method scheme host path httpVersion error reason')
         fid = row['id']
@@ -129,7 +129,7 @@ def decode(data, password=None):
             if ws['state'] == 'open':
                 ws.update(state='closed', closeReason='已保存的会话')
         messages = row.pop('socketMessages', None) or []
-        check(isinstance(messages, list) and len(messages) <= 5000)
+        check(isinstance(messages, list) and len(messages) <= 10000)
         model.apply(dict(type='request', flow=row), memory_size(row))
         if (row.get('annotation') or {}).get('isFavorite'):
             model.favorites.add(fid)

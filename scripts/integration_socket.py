@@ -65,7 +65,17 @@ def read_frame(connection):
     body = read_exact(connection, length)
     if key:
         body = bytes(value ^ key[index % 4] for index, value in enumerate(body))
-    return first & 15, body
+    return first & 15, body, bool(first & 128)
+
+
+def read_message(connection):
+    opcode, body, final = read_frame(connection)
+    chunks = [body]
+    while not final:
+        continuation, body, final = read_frame(connection)
+        assert continuation == 0
+        chunks.append(body)
+    return opcode, b''.join(chunks)
 
 
 class Echo(socketserver.BaseRequestHandler):
@@ -84,7 +94,7 @@ class Echo(socketserver.BaseRequestHandler):
                 reply += "Sec-WebSocket-Protocol: mqtt\r\n"
             connection.sendall((reply + "\r\n").encode())
             while True:
-                opcode, body = read_frame(connection)
+                opcode, body = read_message(connection)
                 send_frame(connection, opcode, body)
                 if opcode == 8:
                     return
@@ -180,37 +190,38 @@ def main():
                     subscribe = b"\x82\x08\0\x09\0\3a/#\1"
                     for content in (connect, publish[:4], publish[4:] + subscribe):
                         send_frame(connection, 2, content, masked=True)
-                        assert read_frame(connection) == (2, content)
+                        assert read_message(connection) == (2, content)
                 else:
-                    for opcode, content in ((1, b'{"hello":"socket"}'), (2, b"\0\xffbinary"), (1, b"x" * 100000)):
+                    for opcode, content in ((1, b'{"hello":"socket"}'), (2, b"\0\xffbinary"), (1, b"x" * 100000), (1, b"y" * 150000)):
                         send_frame(connection, opcode, content, masked=True)
-                        assert read_frame(connection) == (opcode, content)
+                        assert read_message(connection) == (opcode, content)
                 opened = wait_for(lambda e: e.get("flow", {}).get("webSocket", {}).get("state") == "open")
                 handshake = opened["flow"]["socketDiagnostics"]
                 assert handshake["clientConnected"] and handshake["serverConnected"] and handshake["responseAt"]
                 if tls:
                     assert handshake["clientTLS"] and handshake["serverTLS"]
                 if not mqtt:
-                    for opcode, content in ((1, b"edited text"), (2, bytes([0, 255, 0]))):
+                    for opcode, content in ((1, b"edited text"), (2, b"\xff" * 131072)):
                         command = {"flowID": opened["flow"]["id"], "kind": "text" if opcode == 1 else "binary",
                                    "payload": base64.b64encode(content).decode()}
                         staging = commands / "draft"
                         staging.write_text(json.dumps(command))
                         staging.replace(commands / "socket-replay.json")
-                        assert read_frame(connection) == (opcode, content)
+                        assert read_message(connection) == (opcode, content)
                 send_frame(connection, 8, struct.pack("!H", 1000) + b"done", masked=True)
-                assert read_frame(connection)[0] == 8
+                assert read_message(connection)[0] == 8
                 connection.close()
                 closed = wait_for(lambda item: item["type"] == "update" and item.get("flow", {}).get("webSocket", {}).get("state") == "closed")
                 assert closed["flow"]["webSocket"]["closeCode"] == 1000
                 print("PASS", "wss" if tls else "ws", "+ MQTT" if mqtt else "text/binary/large", "bidirectional forwarding and close")
             messages = [item["socketMessage"] for item in all_events if item["type"] == "webSocketMessage"]
-            assert len(messages) == 32, len(messages)
-            assert any(item.get("truncated") and item["byteCount"] == 100000 for item in messages)
+            assert len(messages) == 36, len(messages)
+            assert any(not item.get("truncated") and item["byteCount"] == 100000 for item in messages)
+            assert any(item.get("truncated") and item["byteCount"] == 150000 for item in messages)
             assert any(packet.get("topic") == "t" and packet.get("qos") == 1 for item in messages for packet in item.get("mqtt", []))
             assert any(packet.get("topics") == ["a/#"] for item in messages for packet in item.get("mqtt", []))
             assert not any(item["type"] == "captureWarning" for item in all_events)
-            print("PASS 32 incremental messages including live text/binary resend, MQTT split/coalesced Topic/QoS/subscription, capped capture, no loss warnings")
+            print("PASS 36 incremental messages including live text/binary resend, MQTT split/coalesced Topic/QoS/subscription, capped capture, no loss warnings")
         finally:
             proc.terminate()
             try: proc.wait(timeout=5)

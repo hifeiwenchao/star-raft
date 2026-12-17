@@ -34,6 +34,8 @@ public struct MQTTPacket: Codable, Hashable, Sendable {
 }
 
 public struct SocketMessage: Codable, Hashable, Sendable, Identifiable {
+  public static let maximumBytes = 128 * 1024
+  public static let maximumBase64Bytes = ((maximumBytes + 2) / 3) * 4
   public var id: String
   public var timestamp: Double
   public var fromClient: Bool

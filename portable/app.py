@@ -197,7 +197,7 @@ class Desktop:
     def make_model(self):
         try:
             rows, mib, count, per_flow = json.loads(self.limits_path.read_text(encoding='utf-8'))
-            if all(type(n) is int for n in (rows, mib, count, per_flow)) and 100 <= rows <= 10000 and 4 <= mib <= 256 and 50 <= count <= 5000 and 1 <= per_flow <= min(mib, 16):
+            if all(type(n) is int for n in (rows, mib, count, per_flow)) and 100 <= rows <= 20000 and 4 <= mib <= 256 and 50 <= count <= 10000 and 1 <= per_flow <= min(mib, 16):
                 return CaptureModel(rows, mib << 20, count, per_flow << 20)
         except (OSError, ValueError, TypeError, RecursionError):
             pass
@@ -208,8 +208,8 @@ class Desktop:
         window.title('性能与存储')
         m = self.model
         fields = []
-        for label, n in [('请求上限 100–10000', m.max_flows), ('总容量 MiB 4–256', m.budget >> 20),
-                         ('每连接消息 50–5000', m.max_messages), ('每连接 MiB 1–16', m.per_flow >> 20)]:
+        for label, n in [('请求上限 100–20000', m.max_flows), ('总容量 MiB 4–256', m.budget >> 20),
+                         ('每连接消息 50–10000', m.max_messages), ('每连接 MiB 1–16', m.per_flow >> 20)]:
             ttk.Label(window, text=label).pack(anchor='w', padx=16)
             entry = ttk.Entry(window)
             entry.insert(0, str(n))
@@ -219,7 +219,7 @@ class Desktop:
         def save():
             try:
                 rows, mib, count, per_flow = [int(e.get()) for e in fields]
-                if not (100 <= rows <= 10000 and 4 <= mib <= 256 and 50 <= count <= 5000 and 1 <= per_flow <= min(mib, 16)):
+                if not (100 <= rows <= 20000 and 4 <= mib <= 256 and 50 <= count <= 10000 and 1 <= per_flow <= min(mib, 16)):
                     raise ValueError('请检查容量范围和单连接上限')
                 self.limits_path.parent.mkdir(parents=True, exist_ok=True)
                 self.limits_path.write_text(json.dumps([rows, mib, count, per_flow]), encoding='utf-8')

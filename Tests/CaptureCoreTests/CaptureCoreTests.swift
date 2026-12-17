@@ -137,10 +137,10 @@ final class CaptureCoreTests: XCTestCase {
 
     func testDefaultCountLimitAndZeroCapacity() {
         let store = FlowStore()
-        for index in 0...2000 {
+        for index in 0...5000 {
             store.apply(.init(type: "request", flow: .fixture(id: String(index))))
         }
-        XCTAssertEqual(store.flows.count, 2000)
+        XCTAssertEqual(store.flows.count, 5000)
         XCTAssertEqual(store.flows.first?.id, "1")
         let zero = FlowStore(maxCount: -1)
         zero.apply(.init(type: "request", flow: .fixture()))

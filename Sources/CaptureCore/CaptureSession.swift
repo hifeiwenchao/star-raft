@@ -31,7 +31,7 @@ public enum CaptureSessionCodec {
     value.isFinite && abs(value) < 253_402_300_800
   }
   private static func validate(_ flows: [CaptureFlow]) throws {
-    guard flows.count <= 10000 else { throw SessionError(message: "会话最多包含 10,000 条记录。") }
+    guard flows.count <= 20000 else { throw SessionError(message: "会话最多包含 20,000 条记录。") }
     var ids = Set<String>()
     var socketBytes = 0
     for flow in flows {
@@ -50,7 +50,7 @@ public enum CaptureSessionCodec {
         }
       }
       guard (flow.socketDroppedMessages ?? 0) >= 0,
-        (flow.socketMessages?.count ?? 0) <= 5000 else { throw SessionError(message: "会话包含无效的 WebSocket 消息数量。") }
+        (flow.socketMessages?.count ?? 0) <= 10000 else { throw SessionError(message: "会话包含无效的 WebSocket 消息数量。") }
       if let socket = flow.webSocket {
         guard ["open", "closed"].contains(socket.state), socket.endedAt.map(validTime) ?? true,
           socket.closeCode.map({ (0...65535).contains($0) }) ?? true,
@@ -65,8 +65,8 @@ public enum CaptureSessionCodec {
         guard (message.annotation?.note.utf8.count ?? 0) <= CaptureAnnotation.maximumNoteBytes, !message.id.isEmpty, message.id.utf8.count <= 1024, messageIDs.insert(message.id).inserted,
           validTime(message.timestamp), ["text", "binary"].contains(message.kind), message.byteCount >= 0,
           message.text == nil || message.base64 == nil,
-          message.base64.map({ Data(base64Encoded: $0) != nil }) ?? true,
-          (message.text?.utf8.count ?? 0) <= 65_536, (message.base64?.utf8.count ?? 0) <= 87_384,
+          message.base64.map({ $0.utf8.count <= SocketMessage.maximumBase64Bytes && (Data(base64Encoded: $0)?.count ?? Int.max) <= SocketMessage.maximumBytes }) ?? true,
+          (message.text?.utf8.count ?? 0) <= SocketMessage.maximumBytes,
           (message.mqtt?.count ?? 0) <= 128 else {
           throw SessionError(message: "会话包含无效的 WebSocket 消息。")
         }

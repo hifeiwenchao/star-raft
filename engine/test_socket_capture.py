@@ -46,7 +46,7 @@ class MQTTTests(unittest.TestCase):
 
     def test_publish_retains_both_truncation_warnings(self):
         topic = b"t" * 513
-        body = len(topic).to_bytes(2, "big") + topic + b"p" * 4097
+        body = len(topic).to_bytes(2, "big") + topic + b"p" * 16385
         result = addon.MQTTDecoder().feed(packet(0x30, body), False)[0]
         self.assertIn("topic preview truncated", result["error"])
         self.assertIn("payload preview truncated", result["error"])
@@ -59,6 +59,15 @@ class MQTTTests(unittest.TestCase):
         result += decoder.feed(content[20:], True)
         self.assertEqual(result[-1]["packetType"], "PINGREQ")
         self.assertLessEqual(len(decoder.buffers[True]), 64)
+
+    def test_larger_publish_preview_and_split_packet(self):
+        decoder = addon.MQTTDecoder()
+        for length in (16384, 300000):
+            content = packet(0x30, b"\0\1t" + b"a" * length)
+            self.assertEqual(decoder.feed(content[:-1], True), [])
+            result = decoder.feed(content[-1:], True)[0]
+            self.assertEqual(len(result['payloadText']), 16384)
+            self.assertEqual('error' in result, length > 16384)
 
     def test_malformed_and_flood_are_bounded(self):
         decoder = addon.MQTTDecoder()
@@ -114,12 +123,12 @@ class SocketTests(unittest.TestCase):
     def test_text_binary_size_and_exclusion(self):
         self.flow.response.headers.pop("sec-websocket-protocol")
         self.capture.websocket_start(self.flow)
-        self.flow.websocket.messages.append(websocket.WebSocketMessage(1, False, b"a" * 100000))
+        self.flow.websocket.messages.append(websocket.WebSocketMessage(1, False, b"a" * 150000))
         self.capture.websocket_message(self.flow)
         item = self.writer.events[-1]["socketMessage"]
-        self.assertEqual(len(item["text"]), 65536)
+        self.assertEqual(len(item["text"]), 131072)
         self.assertTrue(item["truncated"])
-        self.assertEqual(item["byteCount"], 100000)
+        self.assertEqual(item["byteCount"], 150000)
         self.assertNotIn("mqtt", item)
         self.flow.metadata["capture_record"] = False
         count = len(self.writer.events)
@@ -130,21 +139,21 @@ class SocketTests(unittest.TestCase):
 
     def test_active_mqtt_decoder_budget_and_reuse(self):
         flows = []
-        for _ in range(17):
+        for _ in range(33):
             flow = tflow.tflow(resp=True)
             flow.response.headers["sec-websocket-protocol"] = "mqtt"
             flow.websocket = websocket.WebSocketData()
             self.capture.websocket_start(flow)
             flows.append(flow)
-        self.assertEqual(len(self.capture.mqtt_decoders), 16)
+        self.assertEqual(len(self.capture.mqtt_decoders), 32)
         self.assertNotIn("capture_mqtt", flows[-1].metadata)
         flows[-1].websocket.messages.append(websocket.WebSocketMessage(2, True, b"\xc0\0"))
         self.capture.websocket_message(flows[-1])
         self.assertEqual(self.writer.events[-1]["socketMessage"]["mqtt"][0]["packetType"], "LIMIT")
         self.capture.websocket_end(flows[0])
-        self.assertEqual(len(self.capture.mqtt_decoders), 15)
+        self.assertEqual(len(self.capture.mqtt_decoders), 31)
         self.capture.websocket_start(self.flow)
-        self.assertEqual(len(self.capture.mqtt_decoders), 16)
+        self.assertEqual(len(self.capture.mqtt_decoders), 32)
 
 
 if __name__ == "__main__": unittest.main()
