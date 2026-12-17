@@ -177,8 +177,9 @@ public final class FlowStore {
       while flows.count > maxCount {
         // Preserve live message destinations while ordinary/closed rows can be
         // discarded. A store containing only open sockets still stays bounded.
-        let index = flows.firstIndex { $0.webSocket?.state != "open" && $0.annotation?.isFavorite != true }
-          ?? flows.firstIndex { $0.webSocket?.state != "open" } ?? 0
+        let index = flows.firstIndex { $0.annotation?.isPinned != true && $0.webSocket?.state != "open" && $0.annotation?.isFavorite != true }
+          ?? flows.firstIndex { $0.annotation?.isPinned != true && $0.webSocket?.state != "open" }
+          ?? flows.firstIndex { $0.annotation?.isPinned != true } ?? 0
         let removed = removeFlow(at: index)
         if removed.id == incoming.id, unretainedRequestCount < Int.max {
           unretainedRequestCount += 1

@@ -8,8 +8,8 @@ import SwiftUI
 struct SocketMessagesView: View {
   @EnvironmentObject private var store: AppStore
   let flow: CaptureFlow
-  @State private var workbench: WorkbenchSnapshot?
-  private struct WorkbenchSnapshot: Identifiable { let id = UUID(); let messages: [SocketMessage] }
+  @State private var workbench = false
+  @State private var textWorkbench = false
   @State private var resend: SocketMessage?
   @State private var comparison: MQTTComparisonSelection?
   @State private var reading = SocketMessagesReading()
@@ -41,7 +41,7 @@ struct SocketMessagesView: View {
         .font(.system(size: 10)).foregroundStyle(.secondary)
         .padding(.horizontal, 10).padding(.vertical, 5).frame(maxWidth: .infinity, alignment: .leading).background(.bar)
     }
-    .sheet(item: $workbench) { MQTTWorkbench(messages: $0.messages, flowID: flow.id) }
+    .sheet(isPresented: $workbench) { MQTTWorkbench(flowID: flow.id, webSocketText: textWorkbench) }
     .sheet(item: $resend) { SocketResendEditor(flowID: flow.id, message: $0) }
     .sheet(item: $comparison) { MQTTComparisonView(selection: $0) }
     .onChange(of: flow.id) { _, _ in
@@ -84,8 +84,13 @@ struct SocketMessagesView: View {
           Text(protocolName).font(.system(size: 11, design: .monospaced))
         }
         Spacer()
-        Button("MQTT 工作台…") { workbench = WorkbenchSnapshot(messages: messages) }
-          .disabled(!messages.contains { $0.mqtt?.isEmpty == false })
+        if let traffic = store.traffic[flow.id] { TrafficLabel(traffic: traffic) }
+        if messages.contains(where: { $0.mqtt?.isEmpty == false }) {
+          Button("MQTT 工作台…") { textWorkbench = false; workbench = true }
+        } else {
+          Button("追踪 JSON 字段…") { textWorkbench = true; workbench = true }
+            .disabled(!messages.contains { $0.text != nil })
+        }
         Text("保留 \(messages.count) 条消息").foregroundStyle(.secondary)
       }.font(.system(size: 11)).padding(.horizontal, 10).padding(.vertical, 7).background(.bar)
       if flow.webSocket?.closeCode != nil || flow.webSocket?.closeReason != nil {
@@ -318,8 +323,15 @@ private final class MessageTableView: NSTableView {
   }
 
   override func mouseDown(with event: NSEvent) {
-    if row(at: convert(event.locationInWindow, from: nil)) >= 0 {
+    let point = convert(event.locationInWindow, from: nil)
+    let r = row(at: point), c = column(at: point)
+    if r >= 0 {
       clip?.readingY = clip?.bounds.minY
+      if c >= 0, let field = view(atColumn: c, row: r, makeIfNecessary: false) as? NSTextField {
+        selectRowIndexes([r], byExtendingSelection: false)
+        field.mouseDown(with: event)
+        return
+      }
     }
     super.mouseDown(with: event)
   }
@@ -466,6 +478,7 @@ private struct SocketMessageTable: NSViewRepresentable {
       default: value = message.summary
       }
       let field = NSTextField(labelWithString: value)
+      field.isSelectable = true
       field.font = .systemFont(ofSize: 11)
       field.lineBreakMode = .byTruncatingTail
       field.toolTip = value

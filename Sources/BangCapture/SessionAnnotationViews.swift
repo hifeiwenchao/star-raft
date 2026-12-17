@@ -52,6 +52,7 @@ struct CaptureAnnotationEditor: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
+      Toggle("固定到列表顶部", isOn: Binding(get: { draft.isPinned == true }, set: { draft.isPinned = $0 ? true : nil }))
       Toggle("收藏请求", isOn: $draft.isFavorite)
       Picker("标记颜色", selection: $draft.color) {
         Text("无").tag(nil as CaptureAnnotation.ColorMark?)

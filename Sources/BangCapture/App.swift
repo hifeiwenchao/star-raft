@@ -62,6 +62,20 @@ struct StarRaftApp: App {
           .disabled(store.filteredFlows.isEmpty || store.isExporting)
       }
     }
+    WindowGroup("请求详情", id: "request", for: String.self) { $id in
+      RequestWindow(id: id).environmentObject(store).frame(minWidth: 720, minHeight: 580)
+    }.defaultSize(width: 960, height: 720)
+  }
+}
+
+private struct RequestWindow: View {
+  let id: String?
+  @EnvironmentObject var store: AppStore
+  @State private var tab = 0
+  var body: some View {
+    if let flow = store.flows.first(where: { $0.id == id }) {
+      FlowDetail(flow: flow, tab: $tab, detached: true).navigationTitle(flow.host + " · " + String(flow.path.prefix(60)))
+    } else { ContentUnavailableView("请求已移除", systemImage: "tray") }
   }
 }
 

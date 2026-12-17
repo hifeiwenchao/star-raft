@@ -6,8 +6,8 @@ public final class RequestTreeSnapshot {
   public let flowIDs: Set<String>
   public let nodeIDs: Set<String>
 
-  public init(flows: [CaptureFlow]) {
-    roots = FlowURLTree.nodes(for: flows)
+  public init(flows: [CaptureFlow], counts: [String: Int] = [:]) {
+    roots = FlowURLTree.nodes(for: flows, counts: counts)
     flowIDs = Set(flows.map(\.id))
     var ids = Set<String>()
     func collect(_ node: FlowURLNode) {

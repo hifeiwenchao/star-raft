@@ -2,6 +2,19 @@ import AppKit
 import CaptureCore
 import SwiftUI
 
+private final class SelectableOutline: NSOutlineView {
+  override func mouseDown(with event: NSEvent) {
+    let point = convert(event.locationInWindow, from: nil)
+    let r = row(at: point), c = column(at: point)
+    if r >= 0, c >= 0, event.clickCount == 1,
+       let cell = view(atColumn: c, row: r, makeIfNecessary: false) as? NSTableCellView,
+       let field = cell.textField, field.bounds.contains(field.convert(point, from: self)) {
+      selectRowIndexes([r], byExtendingSelection: false)
+      field.mouseDown(with: event)
+    } else { super.mouseDown(with: event) }
+  }
+}
+
 struct JSONTreeTable: NSViewRepresentable {
   let nodes: [JSONValueNode]
   var sourceText = ""
@@ -13,7 +26,7 @@ struct JSONTreeTable: NSViewRepresentable {
     scroll.hasVerticalScroller = true
     scroll.hasHorizontalScroller = true
     scroll.autohidesScrollers = true
-    let outline = NSOutlineView()
+    let outline = SelectableOutline()
     outline.headerView = NSTableHeaderView()
     outline.usesAlternatingRowBackgroundColors = true
     outline.rowHeight = 20
@@ -212,6 +225,7 @@ struct JSONTreeTable: NSViewRepresentable {
         cell = NSTableCellView()
         cell.identifier = identifier
         let text = NSTextField(labelWithString: "")
+        text.isSelectable = true
         text.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
         text.lineBreakMode = .byTruncatingTail
         text.maximumNumberOfLines = 1

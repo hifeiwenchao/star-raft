@@ -12,6 +12,7 @@ struct ContentView: View {
   @State private var annotationTarget: CaptureFlow?
   @State private var analysis: AnalysisSnapshot?
   private struct AnalysisSnapshot: Identifiable { let id = UUID(); let flows: [CaptureFlow]; let selectedID: String? }
+  @State private var showRecording = false
   @State private var detailTab = 0
   @State private var showRequestListHelp = false
   private var active: Bool { store.state == .running || store.state == .starting }
@@ -20,6 +21,17 @@ struct ContentView: View {
     NavigationSplitView {
       VStack(spacing: 0) {
         RequestFiltersView()
+        if store.annotations.values.contains(where: { $0.isPinned == true }) {
+          ScrollView(.horizontal) {
+            HStack {
+              ForEach(store.filteredFlows.filter { $0.annotation?.isPinned == true }) { flow in
+                Button { store.selectedID = flow.id } label: {
+                  Label(String(flow.path.prefix(28)), systemImage: "pin.fill").lineLimit(1)
+                }.help(flow.effectiveURL)
+              }
+            }.padding(4)
+          }.frame(height: 34)
+        }
         Divider()
         Group {
         if store.flows.isEmpty {
@@ -102,11 +114,20 @@ struct ContentView: View {
         Welcome(store: store)
       }
     }
-    .navigationTitle("").toolbar {
+    .navigationTitle("")
+    .sheet(isPresented: $showRecording) { RecordingPanel(recording: store.recording) }
+    .toolbar {
+      ToolbarItem(placement: .navigation) {
+        Button { store.paused.toggle() } label: {
+          Label(store.paused ? "恢复录制" : "暂停录制", systemImage: store.paused ? "play.circle.fill" : "pause.circle")
+        }.help(store.paused ? "录制已暂停，点击恢复" : "暂停记录请求和消息，代理继续转发")
+        .tint(store.paused ? .orange : nil)
+      }
       ToolbarItem(placement: .navigation) {
         HStack(spacing: 6) {
           Circle().fill(stateColor).frame(width: 7, height: 7)
           Text(stateLabel).font(.callout).foregroundStyle(.secondary)
+          RecordingStatus(recording: store.recording) { showRecording = true }
       }
       }
       ToolbarItem(placement: .navigation) {
@@ -161,6 +182,9 @@ struct ContentView: View {
           Button("重试恢复") { store.retryLocalProxyRestore() }.disabled(store.localCaptureBusy)
         }
         Menu {
+          Toggle("合并同方法、同 URL 请求", isOn: $store.collapseDuplicates)
+          Button("长连接录制与历史…") { showRecording = true }
+          Divider()
           Button("请求分析…") { analysis = AnalysisSnapshot(flows: store.flows, selectedID: store.selectedID) }
             .disabled(store.flows.isEmpty)
           Button("响应解密规则…") { ruleSelection = RuleSelection(url: nil, sample: store.selectedFlow) }
@@ -279,14 +303,14 @@ struct ContentView: View {
     switch store.state {
     case .stopped: return "已停止"
     case .starting: return "正在启动…"
-    case .running: return "正在抓包 · :\(store.port)"
+    case .running: return store.paused ? "录制已暂停" : "正在抓包 · :\(store.port)"
     case .stopping: return "正在停止…"
     case .failed: return "启动失败"
     }
   }
   private var stateColor: Color {
     switch store.state {
-    case .running: return .green
+    case .running: return store.paused ? .orange : .green
     case .failed: return .red
     case .starting, .stopping: return .orange
     default: return .secondary

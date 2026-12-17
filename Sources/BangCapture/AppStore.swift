@@ -12,6 +12,10 @@ final class AppStore: ObservableObject {
   private let preferences: UserDefaults
   let certificateDirectory: URL
 
+  @Published var paused = false
+  @Published var collapseDuplicates = false { didSet { updateFilter() } }
+  lazy var recording = Recording(directory: certificateDirectory.appendingPathComponent("Recordings"))
+  private(set) var traffic: [String: SocketTraffic] = [:]
   private var onlyMessagesPending = true
   private var publishingMessages = false
   @Published private(set) var flows: [CaptureFlow] = [] {
@@ -30,6 +34,7 @@ final class AppStore: ObservableObject {
       let structure = flows.map { TreeIdentity(id: $0.id, url: $0.effectiveURL) }
       if structure != sessionTreeIdentity {
         sessionTreeIdentity = structure
+        traffic = traffic.filter { flowStore.flow(id: $0.key) != nil }
         sessionTree = RequestTreeSnapshot(flows: flows)
       }
       let methods = Set(flows.map(\.method)).union(Self.commonMethods)
@@ -199,7 +204,7 @@ final class AppStore: ObservableObject {
         if !self.pendingBreakpoints.contains(where: { $0.id == breakpoint.id }) {
           self.pendingBreakpoints.append(breakpoint)
         }
-        self.flowStore.apply(.init(type: "update", flow: breakpoint.flow))
+        if !self.paused { self.flowStore.apply(.init(type: "update", flow: breakpoint.flow)) }
         self.flows = self.flowStore.flows
         self.showBreakpoints = true
         return
@@ -241,6 +246,23 @@ final class AppStore: ObservableObject {
         return
       }
       guard event.flow != nil || event.socketMessage != nil else { return }
+      if self.paused {
+        // Keep existing connection lifetimes accurate without retaining paused payloads.
+        if let incoming = event.flow, incoming.webSocket?.state == "closed",
+          var old = self.flowStore.flow(id: incoming.id) {
+          old.webSocket = incoming.webSocket
+          self.flowStore.apply(.init(type: "update", flow: old))
+          self.sessionRevision &+= 1
+          self.flows = self.flowStore.flows
+        }
+        return
+      }
+      if let message = event.socketMessage, let id = event.flowID {
+        self.recording.submit(.init(flowID: id, message: message))
+        if self.flowStore.flow(id: id) != nil {
+          self.traffic[id, default: SocketTraffic()].add(bytes: message.byteCount, second: Int(Date().timeIntervalSince1970))
+        }
+      }
       if let packets = event.socketMessage?.mqtt, !packets.isEmpty {
         let second = Int64(Date().timeIntervalSince1970)
         if second != self.packetSecond {
@@ -349,7 +371,7 @@ final class AppStore: ObservableObject {
     }
   }
   private func updateFilter() {
-    if search.isEmpty, methodFilter.isEmpty, statusFilter.isEmpty, hostFilter.isEmpty,
+    if !collapseDuplicates, search.isEmpty, methodFilter.isEmpty, statusFilter.isEmpty, hostFilter.isEmpty,
       protocolFilter.isEmpty, annotationFilter == .all {
       filteredFlows = flows
       visibleTree = sessionTree
@@ -359,8 +381,14 @@ final class AppStore: ObservableObject {
     let matches = FlowActions.filter(
       flows, query: search, method: methodFilter, status: statusFilter, host: hostFilter, protocolFilter: protocolFilter)
     filteredFlows = annotationFilter == .all ? matches : matches.filter { annotationFilter.includes($0.annotation) }
+    if collapseDuplicates {
+      let groups = RequestGroups(filteredFlows)
+      visibleTree = RequestTreeSnapshot(flows: groups.rows, counts: groups.counts)
+      filteredTreeIdentity = []
+      return
+    }
     let identity = filteredFlows.map { TreeIdentity(id: $0.id, url: $0.effectiveURL) }
-    if identity != filteredTreeIdentity {
+    if identity != filteredTreeIdentity || identity.isEmpty {
       filteredTreeIdentity = identity
       visibleTree = filteredFlows.count == flows.count ? sessionTree : RequestTreeSnapshot(flows: filteredFlows)
     }
@@ -603,6 +631,7 @@ final class AppStore: ObservableObject {
     replayTask?.cancel()
     startupTask?.cancel()
     engine.shutdown()
+    recording.finish()
     refreshTask?.cancel()
     exportTask?.cancel()
     bodySaveTask?.cancel()
@@ -755,6 +784,7 @@ final class AppStore: ObservableObject {
     limits.total = max(limits.total, mib(sizes.reduce(0, +)))
     limits.body = max(limits.body, mib(restored.reduce(0) { $0 + ($1.requestBody?.retainedBytes ?? 0) + ($1.responseBody?.retainedBytes ?? 0) }))
     flowStore = limits.store
+    traffic.removeAll()
     restored.forEach { flowStore.apply(.init(type: "request", flow: $0)) }
     flowStore.finishOpenSockets(reason: "会话快照（非实时连接）")
     flows = flowStore.flows

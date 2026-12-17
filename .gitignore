@@ -14,3 +14,6 @@ work/
 *.keychain-db
 *.starraft
 *.har
+
+# Local long-connection recording segments
+frames-*.jsonl

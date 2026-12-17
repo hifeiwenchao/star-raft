@@ -310,3 +310,10 @@ Swift消息模型optional兼容旧会话，按flowID增量合并，普通snapsho
 
 - 标签 `v1.0.0` 指向 `0c2b0a7`，四个平台构建和发布任务均通过。已核对 GitHub Release 文件元数据、`latest.json` 与 `checksums.txt` 的大小及 SHA-256，使用下载的清单验证 Windows、Linux 旧版更新解析。默认下载地址在本地网络超时，清单通过 GitHub 资产 API 获取。
 - 使用统计在该标签之后接入。Swift 164 项和 Python 86 项通过，另通过 Tk 界面冒烟测试。模拟响应覆盖默认关闭、并发安装 ID 创建、重试请求一致性、限流等待、不可重试错误和撤销同意。线上路径空 JSON 探测返回 HTTP 404，尚未验证实际入库。
+
+## 2026-12-17 实时分析和录制
+
+- macOS 本地 `swift test` 通过 172 项。新增分卷、配额、过期清理、分页、损坏尾行、速率、请求固定与折叠、表格筛选和 CSV 测试。
+- `python -m unittest discover -s engine -p 'test_*.py'` 通过 93 项。`python -m portable.app --ui-smoke-test` 验证暂停、恢复、重复请求折叠、标记、工作台和独立详情窗口。Tk 使用本机环境运行。
+- `python scripts/integration_debug_app.py` 用本地 HTTP 服务核对暂停时请求仍转发，恢复后两次相同请求保留在原列表中，开启折叠后只显示一次。`scripts/integration_socket.py`、`scripts/integration_mqtt.py`、`engine/tests/run-session-interop.sh`、`engine/tests/run-runtime-tests.sh` 均通过。
+- 本地 AppKit 布局检查采用 42 条 UNSUBACK，消息视图高度 420、480、820 点，详情工具栏均保留 34 点。尚未在 Windows/Linux 实机验证，也未执行长时间满配额录制压测。

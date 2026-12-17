@@ -89,7 +89,7 @@ open dist/星舟.app
 
 搜索栏支持空格组合与减号排除。例如 `method:POST status:>=400 duration:>1s -host:example.org`、`size:>1mb type:json json:data.0.id`、`body:关键字`、`is:favorite`、`-is:static` 和 `topic:device/+/status`。时长默认毫秒，大小按响应正文的字节数。macOS 可保存常用查询，查询内容以明文存于偏好设置，请避免保存凭证。
 
-macOS 在连接详情点「MQTT 工作台」打开当前保留报文的快照。可按 Topic 树、`+` 单层或 `#` 多层筛选，输入 `data.score` 查看字段历史，按住 ⌘ 选择两个 PUBLISH 对比，或将筛选结果导出为 JSON / CSV。重新打开工作台刷新快照。Windows/Linux 在「消息」页输入 Topic 和字段路径，可暂停显示，抓包继续。
+macOS 的「MQTT 工作台」实时显示 Topic、订阅记录和字段变化，支持跨连接对比。Windows/Linux 在「录制与分析」查看分组统计。各端支持暂停录制、长连接速率统计、请求固定与合并、独立详情窗口、选中复制和 JSON 数组表格。可选的磁盘录制默认关闭，开启后明文保存捕获帧，详见[使用指南](docs/GUIDE.md#实时分析与磁盘录制)。
 
 macOS「抓包」菜单可加密保存 `.starraft`，或单独保存收藏、保存不含正文与消息的副本。加密使用 PBKDF2-HMAC-SHA256 和 AES-GCM。密码无法找回。打开或保存加密会话后暂停生成自动恢复快照，原有明文文件不会随之加密。
 

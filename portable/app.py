@@ -1,5 +1,8 @@
 """Star-Raft desktop client for Windows and Linux."""
+import time
 import csv
+from portable.live import Journal, Traffic
+from portable.live_ui import LiveTools, preview, replace_text, show_side
 import io
 import json
 from pathlib import Path
@@ -30,37 +33,6 @@ def display_text(parent):
     return frame, view
 
 
-def replace_text(widget, value):
-    # Keep selection and scroll position on unrelated live updates.
-    if getattr(widget, "_shown", None) == value:
-        return
-    widget._shown = value
-    widget.configure(state="normal")
-    widget.delete("1.0", "end")
-    widget.insert("1.0", value)
-    widget.configure(state="disabled")
-
-
-def preview(value):
-    limit = 65536
-    return value if len(value) <= limit else value[:limit] + "\n…（预览已截断）"
-
-
-def show_side(flow, side):
-    if not flow:
-        return ""
-    headers = flow.get(side + "Headers") or []
-    header_text = "\n".join(f"{h['name']}: {h['value']}" for h in headers)
-    body = flow.get(side + "Body")
-    if body is None:
-        return preview(header_text) + "\n\n尚无正文"
-    text = body.get("text")
-    if text is None:
-        text = "二进制 · Base64\n" + preview(body.get("base64") or "")
-    notice = " · 仅保留部分内容" if body.get("truncated") else ""
-    return f"{preview(header_text)}\n\n正文 · {body.get('byteCount', 0)} B{notice}\n{preview(text)}"
-
-
 def url_parts(flow):
     url = flow.get("mappedURL") or flow.get("url", "")
     try:
@@ -72,7 +44,7 @@ def url_parts(flow):
         return flow.get("host") or "未知域名", [], url
 
 
-class Desktop:
+class Desktop(LiveTools):
     def __init__(self, root, runtime_factory=CaptureRuntime):
         self.root = root
         root.title("星舟 · Star-Raft")
@@ -82,6 +54,13 @@ class Desktop:
         self.runtime = runtime_factory(self.inbox.put)
         self.limits_path = self.runtime.certificate_path.parent.parent / 'limits.json'
         self.model = self.make_model()
+        self.freeze = tk.BooleanVar()
+        self.recording = tk.BooleanVar()
+        self.collapse = tk.BooleanVar()
+        self.groups = {}
+        self.traffic = {}
+        self.rate = tk.StringVar()
+        self.journal = Journal(self.limits_path.parent / 'Recordings')
         self.topic = tk.StringVar()
         self.field_path = tk.StringVar()
         self.publish = tk.BooleanVar()
@@ -115,6 +94,7 @@ class Desktop:
         file_menu.add_command(label='加密保存会话…', command=lambda: self.save_session(True))
         file_menu.add_command(label='导出当前消息 JSON…', command=self.export_messages)
         file_menu.add_command(label='导出当前消息 CSV…', command=lambda: self.export_messages(True))
+        self.live_menu(bar)
         bar.insert_cascade(0, label='文件', menu=file_menu)
         self.protected = False
         self.baseline = None
@@ -232,13 +212,18 @@ class Desktop:
     def favorite(self):
         if self.active_flow in self.model.flows:
             self.model.favorites.symmetric_difference_update([self.active_flow])
-            self.upsert(self.active_flow)
+            if self.collapse.get():
+                self.rebuild()
+            else:
+                self.upsert(self.active_flow)
             self.count()
 
     def keep_favorites(self):
         if not self.model.favorites:
             return
         self.model.keep_favorites()
+        self.traffic = {k: v for k, v in self.traffic.items() if k in self.model.flows}
+        self.rebuild()
         for key in list(self.nodes):
             if key not in self.model.flows:
                 self.remove(key)
@@ -260,6 +245,7 @@ class Desktop:
         self.lan_check.pack(side="left", padx=8)
         ttk.Button(bar, text="连接与证书", command=self.connection_help).pack(side="left")
         ttk.Button(bar, text="清空请求", command=self.clear).pack(side="right")
+        ttk.Checkbutton(bar, text='暂停录制', variable=self.freeze).pack(side='left')
         mqtt = ttk.Frame(self.root, padding=(8, 3))
         mqtt.pack(fill='x')
         ttk.Label(mqtt, text='原生 MQTT 上游（留空关闭）').pack(side='left')
@@ -311,6 +297,7 @@ class Desktop:
         ttk.Button(tools, text='清空消息', command=self.clear_messages).pack(side='right')
         for variable in (self.topic, self.field_path):
             variable.trace_add('write', self.refilter)
+        ttk.Label(page, textvariable=self.rate).pack(fill='x')
         panes = ttk.Panedwindow(page, orient="vertical")
         panes.pack(fill="both", expand=True)
         listing = ttk.Frame(panes)
@@ -358,6 +345,7 @@ class Desktop:
         events, lost = self.inbox.drain()
         self.lost += lost
         changed = {}
+        any_evicted = False
         for event, size in events:
             if event["type"] == "runtimeState":
                 self.configure_state(event["state"])
@@ -366,10 +354,23 @@ class Desktop:
             elif event["type"] in ("captureWarning", "debugWarning", "connectionDiagnostic"):
                 self.status.set((event.get("message") or "")[:180])
             else:
+                if self.freeze.get():
+                    flow = event.get('flow') or {}
+                    if (flow.get('webSocket') or {}).get('state') == 'closed' and flow.get('id') in self.model.flows:
+                        self.model.flows[flow['id']]['webSocket'] = flow['webSocket']
+                        changed[flow['id']] = True
+                    continue
+                if event['type'] == 'webSocketMessage' and isinstance(event.get('socketMessage'), dict):
+                    msg, fid = event['socketMessage'], event['flowID']
+                    self.journal.add(fid, msg)
+                    if fid in self.model.flows:
+                        self.traffic.setdefault(fid, Traffic()).add(msg.get('byteCount', 0), int(time.time()))
                 key, evicted = self.model.apply(event, size)
                 if key:
                     changed[key] = changed.get(key, False) or event["type"] != "webSocketMessage"
+                any_evicted |= bool(evicted)
                 for old in evicted:
+                    self.traffic.pop(old, None)
                     self.remove(old)
                     if self.active_flow == old:
                         self.active_flow = None
@@ -378,8 +379,10 @@ class Desktop:
                         self.refresh()
         query = self.search.get().lower()
         needs_packets = 'topic:' in query or 'protocol:' in query
+        if self.collapse.get() and changed and (needs_packets or any(changed.values()) or any_evicted):
+            self.rebuild()
         for key, flow_changed in changed.items():
-            if (flow_changed or needs_packets) and key in self.model.flows:
+            if not self.collapse.get() and (flow_changed or needs_packets) and key in self.model.flows:
                 self.upsert(key)
         if self.active_flow in changed:
             if changed[self.active_flow]:
@@ -402,6 +405,21 @@ class Desktop:
 
     def rebuild(self):
         self.rebuild_timer = None
+        self.groups = {}
+        if self.collapse.get():
+            q = self.search.get().strip()
+            latest = {}
+            for key, flow in self.model.flows.items():
+                if flow.get('webSocket') or (flow.get('annotation') or {}).get('isPinned'):
+                    continue
+                if q and not matches(flow, self.model.messages.get(key, ()), key in self.model.favorites, q):
+                    continue
+                group = (flow.get('method'), flow.get('mappedURL') or flow.get('url'))
+                old = latest.get(group)
+                self.groups[key] = 1 + self.groups.get(old, 0)
+                if old:
+                    self.groups[old] = 0
+                latest[group] = key
         for key in self.model.flows:
             self.upsert(key)
         self.count()
@@ -425,13 +443,27 @@ class Desktop:
         if q and not matches(flow, self.model.messages.get(key, ()), key in self.model.favorites, q):
             self.remove(key)
             return
+        if self.groups.get(key) == 0:
+            self.remove(key)
+            return
         host, dirs, label = url_parts(flow)
+        mark = flow.get('annotation') or {}
+        pinned = mark.get('isPinned')
+        if pinned:
+            host, dirs, label = '已固定', [], host + '/' + label
+        if self.groups.get(key, 0) > 1:
+            label = f'×{self.groups[key]}  {label}'
+        color = mark.get('color')
+        tags = ()
+        if color in ('red', 'green', 'orange', 'purple', 'yellow', 'blue'):
+            self.tree.tag_configure(color, foreground='darkgoldenrod' if color == 'yellow' else color)
+            tags = (color,)
         path = (host, *dirs)
         if key in self.nodes and self.flow_paths[key] != path:
             self.remove(key)
         text = ("★ " if key in self.model.favorites else "") + ("⚠ " if flow.get("error") else "") + label[:160]
         if key in self.nodes:
-            self.tree.item(self.nodes[key], text=text)
+            self.tree.item(self.nodes[key], text=text, tags=tags)
             if q:
                 parent = self.tree.parent(self.nodes[key])
                 while parent:
@@ -442,13 +474,13 @@ class Desktop:
         for depth, part in enumerate(path, 1):
             folder = path[:depth]
             if folder not in self.folders:
-                item = self.tree.insert(parent, "end", text=part[:160], open=bool(q))
+                item = self.tree.insert(parent, 0 if pinned else "end", text=part[:160], open=bool(q or pinned))
                 self.folders[folder] = item
                 self.reverse_folders[item] = folder
             parent = self.folders[folder]
             if q:
                 self.tree.item(parent, open=True)
-        self.nodes[key] = self.tree.insert(parent, "end", text=text, values=(key,))
+        self.nodes[key] = self.tree.insert(parent, "end", text=text, values=(key,), tags=tags)
         self.flow_paths[key] = path
 
     def choose(self, *_):
@@ -604,6 +636,8 @@ class Desktop:
     def clear(self):
         self.protected = False
         self.baseline = None
+        self.traffic.clear()
+        self.groups.clear()
         self.inbox.clear()
         self.model = self.make_model()
         self.snapshot = None
@@ -650,6 +684,7 @@ class Desktop:
         try:
             self.runtime.stop()
         finally:
+            self.journal.stop()
             self.root.destroy()
 
 
@@ -689,6 +724,29 @@ def main():
             if '变更  $.score' not in view.get('1.0', 'end'):
                 raise RuntimeError('未展示 MQTT 消息之间的字段差异')
             panel.destroy()
+            app.freeze.set(True)
+            app.inbox.put({'type': 'request', 'flow': dict(flow, id='skipped')})
+            app.poll()
+            if 'skipped' in app.model.flows:
+                raise RuntimeError('暂停期间仍在录制')
+            app.freeze.set(False)
+            app.inbox.put({'type': 'request', 'flow': dict(flow, id='latest')})
+            app.poll()
+            app.collapse.set(True)
+            app.rebuild()
+            if set(app.nodes) != {'latest'} or len(app.model.flows) != 2:
+                raise RuntimeError('重复请求折叠错误')
+            app.collapse.set(False)
+            app.rebuild()
+            app.tree.selection_set(app.nodes['smoke'])
+            root.update()
+            app.mark('isPinned')
+            app.mark('color', 'blue')
+            if not app.model.flows['smoke']['annotation'].get('isPinned'):
+                raise RuntimeError('固定请求失败')
+            app.workbench()
+            app.detach()
+            root.update()
             app.clear_messages()
             if app.socket_list.get_children() or "smoke" not in app.model.flows:
                 raise RuntimeError("清空消息未保留当前请求")

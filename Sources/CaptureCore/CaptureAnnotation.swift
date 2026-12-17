@@ -7,10 +7,11 @@ public struct CaptureAnnotation: Codable, Hashable, Sendable {
 
   public static let maximumNoteBytes = 4096
   public var isFavorite = false
+  public var isPinned: Bool?
   public var color: ColorMark?
   public var note = ""
   public init() {}
-  public var isEmpty: Bool { !isFavorite && color == nil && note.isEmpty }
+  public var isEmpty: Bool { isPinned != true && !isFavorite && color == nil && note.isEmpty }
 }
 
 public enum CaptureAnnotationFilter: Hashable, Sendable {

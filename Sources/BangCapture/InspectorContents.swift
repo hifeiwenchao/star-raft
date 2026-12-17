@@ -74,6 +74,7 @@ private enum MessageTab: String, CaseIterable {
   case hex = "Hex"
   case json = "JSON"
   case jsonText = "JSON Text"
+  case grid = "Table"
   case raw = "Raw"
 
   var title: String {
@@ -85,6 +86,7 @@ private enum MessageTab: String, CaseIterable {
     case .hex: return "十六进制"
     case .json: return "JSON 树"
     case .jsonText: return "JSON 文本"
+    case .grid: return "表格"
     case .raw: return "原始报文"
     }
   }
@@ -147,7 +149,7 @@ private struct MessageInspector: View {
         : "\(flow.httpVersion) \(flow.statusCode.map(String.init) ?? "") \(flow.reason ?? "")",
       url: flow.url)
   }
-  private var mode: MessageTab { selectedTab == .jsonText ? .json : selectedTab }
+  private var mode: MessageTab { selectedTab == .grid ? .text : selectedTab == .jsonText ? .json : selectedTab }
   private var current: PreparedMessage? {
     guard let cached = cache[mode], cached.source == source else { return nil }
     return cached.value
@@ -268,6 +270,8 @@ private struct MessageInspector: View {
       if let current, hasPayload { InspectorTextPane(text: current.hex, sourceID: paneID) }
       else if hasPayload { waitingMessage }
       else { unavailableBody }
+    case .grid:
+      JSONGridView(text: bodyValue?.text ?? "").id(paneID)
     case .json, .jsonText:
       if let json = current?.json {
         VStack(spacing: 0) {

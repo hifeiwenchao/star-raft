@@ -47,7 +47,7 @@ public enum FlowURLTree {
   }
 
   /// Retains input order and individual request identity; never inspects payloads.
-  public static func nodes(for flows: [CaptureFlow]) -> [FlowURLNode] {
+  public static func nodes(for flows: [CaptureFlow], counts: [String: Int] = [:]) -> [FlowURLNode] {
     var roots: [Branch] = []
     var origins: [String: Branch] = [:]
     for flow in flows {
@@ -97,7 +97,8 @@ public enum FlowURLTree {
       navigationFlow.requestHeaders = []
       navigationFlow.responseHeaders = []
       navigationFlow.socketMessages = nil
-      let leaf = Branch(id: "flow:" + flow.id, title: (remainder.isEmpty ? "/" : remainder) + query, flow: navigationFlow)
+      let prefix = counts[flow.id].map { "×\($0)  " } ?? ""
+      let leaf = Branch(id: "flow:" + flow.id, title: prefix + (remainder.isEmpty ? "/" : remainder) + query, flow: navigationFlow)
       leaf.requestCount = 1
       parent.children.append(leaf)
     }

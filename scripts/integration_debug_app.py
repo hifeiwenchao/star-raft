@@ -62,7 +62,11 @@ def main():
                     f"http://localhost:{target.server_port}", directory / "app-data", suite,
                 ], cwd=ROOT, timeout=40, check=True)
                 expected = [(target.server_port, "/edited", "edited-virtual.test", b"request-edit")]
-                assert Echo.observed == expected, Echo.observed
+                assert Echo.observed[:1] == expected, Echo.observed
+                assert [(p, path, body) for p, path, _, body in Echo.observed[1:]] == [
+                    (target.server_port, '/paused', b'forward'),
+                    (target.server_port, '/resumed', b'again'),
+                    (target.server_port, '/resumed', b'again')], Echo.observed
             finally:
                 server.shutdown()
                 target.shutdown()

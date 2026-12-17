@@ -4,6 +4,8 @@ import SwiftUI
 struct FlowDetail: View {
   let flow: CaptureFlow
   @Binding var tab: Int
+  @Environment(\.openWindow) private var openWindow
+  var detached = false
   @State private var showDiagnostics = false
   var body: some View {
     VStack(spacing: 0) {
@@ -14,6 +16,9 @@ struct FlowDetail: View {
           inspectorTab("消息", value: 2).help("WebSocket / MQTT messages")
         }
         Spacer(minLength: 8)
+        if !detached {
+          Button("独立窗口") { openWindow(id: "request", value: flow.id) }
+        }
         if flow.method != "MQTT" && (flow.webSocket != nil || flow.socketDiagnostics != nil) {
           Button("连接诊断") { showDiagnostics = true }
             .popover(isPresented: $showDiagnostics) { SocketDiagnosticsView(flow: flow) }
@@ -51,6 +56,7 @@ struct FlowDetail: View {
           .help(flow.url == flow.effectiveURL ? flow.url : "原始：\(flow.url)\n转发：\(flow.effectiveURL)")
       }
     }.frame(maxWidth: .infinity, maxHeight: .infinity)
+      .textSelection(.enabled)
       .onChange(of: flow.id) { _, _ in if tab == 2, flow.webSocket == nil { tab = 0 } }
   }
 

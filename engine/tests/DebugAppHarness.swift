@@ -54,6 +54,23 @@ import Foundation
     store.resolveBreakpoint(aborted, command: .init(action: "abort"))
     try await wait("abort finished") { !store.isReplayingRequest && store.pendingBreakpoints.isEmpty }
     try await wait("captured abort error") { store.flows.contains { $0.url.contains("aborted=1") && $0.error != nil } }
+    let beforePause = store.flows.count
+    store.paused = true
+    store.replayRequest(.init(method: "POST", url: args[4] + "/paused", bodyBase64: Data("forward".utf8).base64EncodedString()))
+    try await wait("paused request forwarded") { !store.isReplayingRequest }
+    try await Task.sleep(for: .milliseconds(300))
+    precondition(store.flows.count == beforePause)
+    store.paused = false
+    for _ in 0..<2 {
+      store.replayRequest(.init(method: "POST", url: args[4] + "/resumed", bodyBase64: Data("again".utf8).base64EncodedString()))
+      try await wait("resumed request forwarded") { !store.isReplayingRequest }
+    }
+    try await wait("resumed capture") { store.flows.count == beforePause + 2 }
+    store.collapseDuplicates = true
+    precondition(store.visibleTree.flowIDs.count == beforePause + 1)
+    precondition(store.filteredFlows.count == beforePause + 2)
+    store.collapseDuplicates = false
+    precondition(store.visibleTree.flowIDs.count == beforePause + 2)
     store.stop()
     try await wait("engine stop") { store.state == .stopped }
     precondition(preferences.string(forKey: "enginePath") == args[2])

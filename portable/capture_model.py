@@ -139,6 +139,8 @@ class CaptureModel:
             if kind != "request" and key not in self.flows:
                 return None, evicted
             self.bytes += size - self.sizes.get(key, 0)
+            if key in self.flows and self.flows[key].get('annotation'):
+                flow = dict(flow, annotation=self.flows[key]['annotation'])
             self.flows[key] = flow
             self.sizes[key] = size
         else:
@@ -147,9 +149,14 @@ class CaptureModel:
             def live(k):
                 return (self.flows[k].get('webSocket') or {}).get('state') == 'open'
 
-            oldest = next((k for k in self.flows if k not in self.favorites and not live(k)), None)
+            def pinned(k):
+                return (self.flows[k].get('annotation') or {}).get('isPinned')
+
+            oldest = next((k for k in self.flows if k not in self.favorites and not pinned(k) and not live(k)), None)
             if oldest is None:
-                oldest = next((k for k in self.flows if not live(k)), next(iter(self.flows)))
+                oldest = next((k for k in self.flows if not live(k) and not pinned(k)), None)
+            if oldest is None:
+                oldest = next((k for k in self.flows if not pinned(k)), next(iter(self.flows)))
             self.lost_connections += int(live(oldest))
             self.evictions += 1
             self.favorites.discard(oldest)
