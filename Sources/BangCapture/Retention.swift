@@ -22,7 +22,6 @@ struct RetentionPanel: View {
   var body: some View {
     Form {
       HStack {
-        Button("轻量") { limits = Retention(rows: 500, body: 16, count: 100, perFlow: 1, total: 4) }
         Button("标准") { limits = Retention() }
         Button("大容量") { limits = Retention(rows: 10000, body: 96, count: 5000, perFlow: 16, total: 64) }
       }
