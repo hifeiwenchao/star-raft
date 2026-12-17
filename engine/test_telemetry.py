@@ -17,13 +17,7 @@ class TelemetryTests(unittest.TestCase):
         self.client = StartupReport(self.root)
 
     @patch('portable.telemetry.post')
-    def test_opt_out_and_identity(self, post):
-        self.assertTrue(self.client.enabled)
-        self.client.configure(False)
-        self.client.launch('1.0.0')
-        self.assertFalse(self.client.id_path.exists())
-        post.assert_not_called()
-        self.client.configure(True)
+    def test_identity(self, post):
         post.return_value = (200, None, b'{"code":0}')
         for version in ['1.0.0', '1.1.0']:
             self.assertTrue(StartupReport(self.root).report(version))
@@ -34,19 +28,14 @@ class TelemetryTests(unittest.TestCase):
         self.assertNotEqual(a['event_id'], b['event_id'])
         for field in ('installation_id', 'event_id'):
             self.assertEqual(str(uuid.UUID(a[field], version=4)), a[field])
-        self.client.configure(False)
-        self.assertFalse(StartupReport(self.root).report('1.2.0'))
-        self.assertEqual(post.call_count, 2)
 
-    def test_default_and_legacy_preference(self):
+    @patch('portable.telemetry.post', return_value=(200, None, b'{"code":0}'))
+    def test_legacy_installation(self, post):
         value = self.client.installation()
-        self.assertTrue(StartupReport(self.root).enabled)
         self.client.id_path.rename(self.client.legacy_id)
-        legacy = StartupReport(self.root)
-        self.assertFalse(legacy.enabled)
-        legacy.configure(True)
-        self.assertTrue(StartupReport(self.root).enabled)
-        self.assertEqual(legacy.installation(), value)
+        (self.client.directory / 'enabled').write_bytes(b'no')
+        self.assertTrue(StartupReport(self.root).report('1.0.0'))
+        self.assertEqual(json.loads(post.call_args.args[0])['installation_id'], value)
 
     def test_concurrent_creation(self):
         with ThreadPoolExecutor(8) as pool:
@@ -55,7 +44,6 @@ class TelemetryTests(unittest.TestCase):
 
     @patch('portable.telemetry.post')
     def test_retry_identity_and_limit(self, post):
-        self.client.configure(True)
         post.side_effect = [(429, '60', b''), TimeoutError(), (503, None, b'')]
         with patch.object(self.client.cancel, 'wait', return_value=False) as wait:
             self.assertFalse(self.client.report('1.0.0'))
@@ -65,12 +53,11 @@ class TelemetryTests(unittest.TestCase):
 
     @patch('portable.telemetry.post')
     def test_terminal_responses_and_cancellation(self, post):
-        self.client.configure(True)
         for status in (200, 302, 403, 404, 422, 429):
             post.return_value = (status, '86400', b'{"code":1}')
             self.assertFalse(self.client.report('1.0.0'))
         self.assertEqual(post.call_count, 6)
         post.return_value = (500, None, b'')
-        with patch.object(self.client.cancel, 'wait', side_effect=lambda _: self.client.configure(False)):
+        with patch.object(self.client.cancel, 'wait', side_effect=lambda _: self.client.cancel.set()):
             self.assertFalse(self.client.report('1.0.0'))
         self.assertEqual(post.call_count, 7)

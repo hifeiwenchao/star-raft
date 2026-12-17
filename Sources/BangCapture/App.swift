@@ -24,7 +24,6 @@ struct StarRaftApp: App {
       }
       CommandGroup(after: .appInfo) {
         Button("检查更新…") { UpdateController.shared.check() }
-        Toggle("使用统计", isOn: Binding(get: { appDelegate.statisticsEnabled }, set: { appDelegate.statisticsEnabled = $0 }))
       }
       CommandMenu("抓包") {
         Button(store.state == .running ? "停止抓包" : "开始抓包") { store.toggleCapture() }
@@ -67,20 +66,9 @@ struct StarRaftApp: App {
 }
 
 @MainActor
-final class ApplicationDelegate: NSObject, NSApplicationDelegate, ObservableObject {
+final class ApplicationDelegate: NSObject, NSApplicationDelegate {
   private let telemetry = StartupReport(directory: URL.applicationSupportDirectory.appendingPathComponent("StarRaft"))
   private var reporting: Task<Void, Never>?
-
-  var statisticsEnabled: Bool {
-    get { telemetry.enabled }
-    set {
-      if !newValue { reporting?.cancel() }
-      do {
-        objectWillChange.send()
-        try telemetry.configure(newValue)
-      } catch { NSAlert(error: error).runModal() }
-    }
-  }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     NSApp.setActivationPolicy(.regular)

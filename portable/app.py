@@ -109,8 +109,6 @@ class Desktop:
         self.updates = UpdateMenu(root, self.runtime.certificate_path.parent.parent)
         bar = root.nametowidget(str(root.cget('menu')))
         self.telemetry = telemetry.StartupReport(self.limits_path.parent)
-        self.statistics = tk.BooleanVar(value=self.telemetry.enabled)
-        self.updates.menu.add_checkbutton(label='使用统计', variable=self.statistics, command=self.configure_telemetry)
         file_menu = tk.Menu(bar, tearoff=False)
         file_menu.add_command(label='打开会话…', command=self.open_session)
         file_menu.add_command(label='保存会话…', command=self.save_session)
@@ -125,13 +123,6 @@ class Desktop:
         self.configure_state("stopped")
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.after(40, self.poll)
-
-    def configure_telemetry(self):
-        try:
-            self.telemetry.configure(self.statistics.get())
-        except OSError:
-            self.statistics.set(self.telemetry.enabled)
-            messagebox.showerror('使用统计', '无法保存设置，请检查本地数据目录。', parent=self.root)
 
     def save_session(self, protect=False):
         if not self.model.flows:

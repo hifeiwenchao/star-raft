@@ -2,21 +2,8 @@ import Foundation
 
 public struct StartupReport: Sendable {
   private let directory: URL
-  private var consent: URL { directory.appendingPathComponent("enabled") }
   public init(directory: URL) { self.directory = directory.appendingPathComponent("telemetry") }
-  // Older versions removed the enabled flag on opt-out but kept the installation ID.
   private var legacyID: URL { directory.appendingPathComponent("installation") }
-  public var enabled: Bool {
-    do { return try Data(contentsOf: consent) == Data("yes".utf8) }
-    catch CocoaError.fileReadNoSuchFile { return !FileManager.default.fileExists(atPath: legacyID.path) }
-    catch { return false }
-  }
-
-  public func configure(_ enabled: Bool) throws {
-    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-    try Data((enabled ? "yes" : "no").utf8).write(to: consent, options: .atomic)
-  }
-
   func installation() throws -> String {
     let fm = FileManager.default
     let target = fm.fileExists(atPath: legacyID.path) ? legacyID : directory.appendingPathComponent("installation-v2")
@@ -36,7 +23,7 @@ public struct StartupReport: Sendable {
   }
 
   public func launch(version: String) async {
-    guard enabled, !Task.isCancelled else { return }
+    guard !Task.isCancelled else { return }
     let config = URLSessionConfiguration.ephemeral
     config.connectionProxyDictionary = [:]
     config.httpCookieStorage = nil
@@ -53,7 +40,7 @@ public struct StartupReport: Sendable {
 
   func report(version: String, send: (URLRequest) async throws -> (Int, String?, Data),
               sleep: (Double) async throws -> Void) async -> Bool {
-    guard enabled, !Task.isCancelled,
+    guard !Task.isCancelled,
       version.wholeMatch(of: #/[A-Za-z0-9][A-Za-z0-9._+\-]{0,63}/#) != nil,
       let id = try? installation() else { return false }
     let fields = ["app_id": "star-raft", "event": "startup", "installation_id": id,
@@ -66,13 +53,13 @@ public struct StartupReport: Sendable {
     request.httpBody = body
     let start = Date()
     for attempt in 0...2 {
-      guard enabled, !Task.isCancelled, Date().timeIntervalSince(start) < 86400 else { return false }
+      guard !Task.isCancelled, Date().timeIntervalSince(start) < 86400 else { return false }
       let (status, retry, data) = (try? await send(request)) ?? (503, nil, Data())
       if status == 200 {
         struct Reply: Decodable { let code: Int }
         return (try? JSONDecoder().decode(Reply.self, from: data))?.code == 0
       }
-      guard attempt < 2, enabled, status == 429 || (500...599).contains(status),
+      guard attempt < 2, status == 429 || (500...599).contains(status),
         let seconds = Double(retry ?? "0"), seconds.isFinite, !Task.isCancelled else { return false }
       let wait = max(attempt == 0 ? 5 : 30, seconds) + Double.random(in: 0..<1)
       guard Date().timeIntervalSince(start) + wait < 86400 else { return false }
