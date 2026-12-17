@@ -157,11 +157,11 @@ struct SocketMessagesView: View {
                 .font(.callout).foregroundStyle(.secondary).allowsHitTesting(false)
             }
           }
-        Group {
+        VStack(spacing: 0) {
           if let selected { SocketMessageDetail(message: selected).id(selected.id) }
           else { Text("选择一条消息查看文本、JSON、二进制或 MQTT 解析内容")
             .font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity) }
-        }.frame(minHeight: 130)
+        }.frame(minHeight: 210, maxHeight: .infinity, alignment: .top)
       }
   }
 
@@ -257,14 +257,18 @@ private struct SocketMessageDetail: View {
         Text("MQTT 解析提示：" + error).font(.caption).foregroundStyle(.orange)
           .frame(maxWidth: .infinity, alignment: .leading).padding(5)
       }
-      if !metadata.isEmpty { InspectorKeyValueTable(rows: metadata).frame(height: 110) }
+      if !metadata.isEmpty {
+        InspectorKeyValueTable(rows: metadata).frame(minHeight: 54, idealHeight: 110, maxHeight: 110)
+      }
       if !preparing, preparedSourceID == sourceID, let formatNotice {
         Text(formatNotice).font(.caption).foregroundStyle(.secondary)
           .frame(maxWidth: .infinity, alignment: .leading).padding(5)
       }
       Divider()
-      if preparing || preparedSourceID != sourceID { ProgressView("正在准备消息…").frame(maxWidth: .infinity, maxHeight: .infinity) }
-      else { InspectorTextPane(text: displayedText, syntaxJSON: syntaxJSON, sourceID: sourceID, allowsFullContent: true) }
+      Group {
+        if preparing || preparedSourceID != sourceID { ProgressView("正在准备消息…").frame(maxWidth: .infinity, maxHeight: .infinity) }
+        else { InspectorTextPane(text: displayedText, syntaxJSON: syntaxJSON, sourceID: sourceID, allowsFullContent: true) }
+      }.frame(minHeight: 72)
     }
     .onChange(of: packetIndex) { _, _ in
       representation = SocketPayloadPresentation.defaultFormat(text: payloadText)
