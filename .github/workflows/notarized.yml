@@ -1,0 +1,85 @@
+name: Publish a verified Xcode release draft
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing draft tag (vX.Y.Z)
+        required: true
+        type: string
+      team:
+        description: Expected Developer ID team from Xcode
+        required: true
+        type: string
+      manifest:
+        description: SHA-256 of the locally verified latest.json
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verified-xcode-release
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-15
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: write
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+      MANIFEST_SHA256: ${{ inputs.manifest }}
+      STAR_RAFT_XCODE_TEAM_ID: ${{ inputs.team }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Test release checks
+        run: python -m unittest scripts.test_release_manifest scripts.test_release_draft
+      - name: Require passing branch CI and an unpublished draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" == "v$(cat VERSION)" && "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          [[ "$STAR_RAFT_XCODE_TEAM_ID" =~ ^[0-9A-Z]{10}$ && "$MANIFEST_SHA256" =~ ^[a-f0-9]{64}$ ]] || exit 1
+          repo="repos/$GITHUB_REPOSITORY"
+          gh api "$repo/actions/workflows/desktop.yml/runs?head_sha=$GITHUB_SHA&event=push&status=success" |
+            jq -e --arg sha "$GITHUB_SHA" 'any(.workflow_runs[]; .head_sha == $sha and .head_branch == "main" and .conclusion == "success")'
+          gh api "$repo/releases?per_page=100" |
+            jq -e --arg tag "$RELEASE_TAG" 'map(select(.tag_name == $tag)) |
+              select(length == 1) | .[0] | select(.draft and (.assets | length == 6))' > draft.json
+          mkdir packages
+          for name in latest.json checksums.txt StarRaft-"$(cat VERSION)"-{macos-arm64.dmg,macos-x64.dmg,windows-x64.zip,linux-x64.tar.gz}; do
+            id=$(jq -er --arg name "$name" '.assets[] | select(.name == $name and .state == "uploaded") | .id' draft.json)
+            gh api "$repo/releases/assets/$id" -H 'Accept: application/octet-stream' > "packages/$name"
+            digest=$(shasum -a 256 < "packages/$name" | cut -d' ' -f1)
+            jq -e --arg name "$name" --arg hash "sha256:$digest" \
+              'any(.assets[]; .name == $name and .digest == $hash)' draft.json
+          done
+      - name: Verify all files, Developer ID signatures and stapled app tickets
+        run: python -m scripts.verify_release_draft packages
+      - name: Publish the verified draft at this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          [[ "$(gh api "$repo/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]] || exit 1
+          id=$(jq -er .id draft.json)
+          gh api "$repo/releases/$id" > current.json
+          jq -e --slurpfile first draft.json '.draft and .tag_name == $first[0].tag_name and
+            ([.assets[] | [.id,.name,.size,.digest,.state]] | sort) ==
+            ([$first[0].assets[] | [.id,.name,.size,.digest,.state]] | sort)' current.json
+          gh api "$repo/git/matching-refs/tags/$RELEASE_TAG" |
+            jq -e --arg ref "refs/tags/$RELEASE_TAG" 'all(.[]; .ref != $ref)'
+          gh api -X PATCH "$repo/releases/$id" -f tag_name="$RELEASE_TAG" -f target_commitish="$GITHUB_SHA" \
+            -f name="星舟 $RELEASE_TAG" -F body=@RELEASE_NOTES.md -F prerelease=false -F draft=false \
+            -f make_latest=true --jq .html_url

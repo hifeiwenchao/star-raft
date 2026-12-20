@@ -6,12 +6,30 @@
 
 ## 发布正式版
 
+有可导入的签名证书和公证凭据时可使用标签构建。使用 Xcode 云证书时，请按下方「发布本机已公证的应用」操作，保留新标签给草稿发布流程创建。
+
 1. 把仓库根目录的 `VERSION` 改为更高的三段数字版本，例如 `0.1.1`。更新 `RELEASE_NOTES.md`，每行写一项用户能感知的变化。
 2. 提交并推送代码。可以先在 GitHub Actions 的 `Desktop packages and releases` 中手动运行工作流，验证四个安装包。手动运行不会创建 Release。
 3. 在准备发布的提交上创建与 `VERSION` 完全匹配的标签并推送。例如 `git tag v0.1.1` 和 `git push origin v0.1.1`。
 4. 检查该标签的 Actions 结果。四个构建通过后，发布任务生成带版本号的安装包、`latest.json` 和 `checksums.txt`，并在当前仓库创建正式 Release。发布后用较低版本手动检查，确认更新说明和下载结果。
 
 常规分支推送不会发布。发布任务需要仓库允许 Actions 使用 `contents: write`。普通分支的手动构建采用临时签名。所有 `v*` 标签构建都要求两个 macOS 架构完成 Developer ID Application 签名和 Apple 公证。凭据缺失、签名失败或公证校验失败都会阻止整个 Release 发布。自动更新只负责下载、校验并打开磁盘映像或文件夹，安装由用户完成。
+
+### 发布本机已公证的应用
+
+1. 在 `main` 提交版本和发布说明，等 `Desktop packages and releases` 四个平台检查通过。按下文的 Xcode 步骤分别构建两个架构，下载同一版 Windows 和 Linux 的 Actions 产物并解开外层归档。
+2. 将四个文件放入空目录 `packages`，依次命名为 `StarRaft-macos-arm64.dmg`、`StarRaft-macos-x64.dmg`、`StarRaft-windows-x64.zip` 和 `StarRaft-linux-x64.tar.gz`。用项目 Python 环境在仓库根目录执行以下命令，将团队 ID 换成实际值。
+
+```sh
+export RELEASE_TAG="v$(cat VERSION)" STAR_RAFT_XCODE_TEAM_ID=TEAMID1234
+python scripts/release_manifest.py "$RELEASE_TAG" packages publish
+export MANIFEST_SHA256="$(shasum -a 256 < publish/latest.json | cut -d' ' -f1)"
+python -m scripts.verify_release_draft publish
+echo "$MANIFEST_SHA256"
+```
+
+3. 在 GitHub Releases 选择尚未创建的对应标签，目标设为 `main`，把 `publish` 里的六个文件上传并保存为草稿。手动运行 `Publish a verified Xcode release draft`，分支选 `main`，填写标签、团队 ID 和本机校验得到的清单 SHA-256。
+4. 工作流会复核主分支构建结果、所有附件的摘要、包内版本和引擎资源、两个 Mac 应用的架构、Developer ID 团队、强化运行时、时间戳、公证票据和 Gatekeeper 结果。清单日期必须是发布当天的 UTC 日期。跨日时需重新生成清单并更新草稿和输入值。发布前会再次检查附件、主分支和标签，通过后自动发布并创建标签。
 
 ## 安装包校验
 
