@@ -2,7 +2,7 @@ import SwiftUI
 
 struct DiagnosticsView: View {
   let port: Int
-  let certificateURL: URL
+  let certificateDirectory: URL
   let engineRunning: Bool
   var onInstall: (() -> Void)? = nil
   @StateObject private var diagnostics = CaptureDiagnostics()
@@ -19,7 +19,7 @@ struct DiagnosticsView: View {
       row("HTTPS 信任", diagnostics.trustStatus)
       row("代理连接", diagnostics.connectionStatus)
       row("系统代理", diagnostics.proxyStatus)
-      if let onInstall { Button("查看证书安装与信任说明…", action: onInstall) }
+      if let onInstall { Button("本机 HTTPS 证书与安装…", action: onInstall) }
       Text("自检只读取状态和连接本机端口，不修改系统代理或证书信任。系统代理关闭时显示未接入是正常的。")
         .font(.caption).foregroundStyle(.secondary)
     }.frame(maxWidth: .infinity, alignment: .leading)
@@ -33,6 +33,6 @@ struct DiagnosticsView: View {
     }
   }
   private func check() async {
-    await diagnostics.check(port: port, certificateURL: certificateURL, engineRunning: engineRunning)
+    await diagnostics.check(port: port, certificateDirectory: certificateDirectory, engineRunning: engineRunning)
   }
 }

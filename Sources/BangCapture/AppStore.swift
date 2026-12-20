@@ -501,7 +501,7 @@ final class AppStore: ObservableObject {
       do {
         let count = try await self.systemProxy.enable(port: self.port)
         self.localCaptureEnabled = true
-        self.notice = "已开启本机 HTTP/HTTPS 抓包（\(count) 个网络服务）。首次 HTTPS 需要在钥匙串中信任星舟 CA。"
+        self.notice = "已开启本机 HTTP/HTTPS 抓包（\(count) 个网络服务）。首次抓取 HTTPS 请在「连接与证书」中检查本机 CA。"
         if self.state != .running || !self.localCaptureRequested { _ = await self.restoreLocalProxy() }
       } catch {
         self.localCaptureRequested = false
@@ -535,15 +535,6 @@ final class AppStore: ObservableObject {
       } catch { self.notice = "无法停止接管：\(error.localizedDescription)" }
     }
   }
-  func showLocalCertificate() {
-    let certificate = certificateDirectory.appendingPathComponent("mitmproxy-ca-cert.cer")
-    guard FileManager.default.fileExists(atPath: certificate.path) else {
-      notice = "请先开始抓包，生成本机 CA 后再安装。"; return
-    }
-    NSWorkspace.shared.open(certificate)
-    notice = "请在钥匙串中添加并手动信任 mitmproxy CA；星舟不会自动修改证书信任。"
-  }
-
   private func restoreLocalProxy() async -> Bool {
     do {
       try await systemProxy.disable()

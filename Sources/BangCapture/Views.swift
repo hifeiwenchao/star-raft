@@ -377,53 +377,6 @@ struct SectionBox<C: View>: View {
     }
   }
 }
-struct LocalCertificateGuide: View {
-  @EnvironmentObject var store: AppStore
-  @Environment(\.dismiss) private var dismiss
-  static var systemName: String {
-    let version = ProcessInfo.processInfo.operatingSystemVersion
-    return "macOS \(version.majorVersion).\(version.minorVersion).\(version.patchVersion)"
-  }
-  private var certificate: URL {
-    store.certificateDirectory.appendingPathComponent("mitmproxy-ca-cert.cer")
-  }
-  private var certificateExists: Bool { FileManager.default.fileExists(atPath: certificate.path) }
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 18) {
-      HStack {
-        Label("安装本机 HTTPS 证书", systemImage: "checkmark.shield").font(.title2.bold())
-        Spacer()
-        Button("完成") { dismiss() }
-      }
-      Text("当前系统：\(Self.systemName)").font(.callout).foregroundStyle(.secondary)
-      Text("已根据当前 Mac 显示安装步骤。普通 HTTP 无需证书，HTTPS 需完成安装和信任。")
-        .font(.callout)
-      Divider()
-      ScrollView {
-        VStack(alignment: .leading, spacing: 16) {
-          Step(n: "1", t: "打开证书并添加到钥匙串", d: "点击下方「打开 CA 证书」，在系统弹窗中选择「登录」钥匙串并添加。若证书已存在，直接在「钥匙串访问」中查找 mitmproxy。")
-          Button("打开 CA 证书") { store.showLocalCertificate() }
-            .buttonStyle(.borderedProminent).disabled(!certificateExists)
-          if !certificateExists {
-            Text("尚未生成 CA 证书。请先关闭此说明及连接面板，点击「开始抓包」，再回来安装。")
-              .font(.callout).foregroundStyle(.orange)
-          }
-          Step(n: "2", t: "设置为始终信任", d: "在「钥匙串访问」中找到并双击 mitmproxy 证书，展开「信任」，将「使用此证书时」设为「始终信任」。")
-          Step(n: "3", t: "保存信任设置", d: "关闭证书详情窗口，按 macOS 提示完成密码或 Touch ID 验证。此步骤需在系统窗口中手动完成。")
-          Step(n: "4", t: "开始抓取本机请求", d: "回到星舟，开启「抓取本机请求」，再重启需要调试的浏览器或 App，重新发送请求。")
-          Divider()
-          Text("证书文件").font(.callout.weight(.semibold))
-          Text(certificate.path).font(.caption.monospaced()).textSelection(.enabled)
-          Button("复制证书路径") { store.copy(certificate.path) }
-          Text("已安装证书后通常无需重复操作；重新生成 CA 后需重新安装。")
-            .font(.caption).foregroundStyle(.secondary)
-        }.frame(maxWidth: .infinity, alignment: .leading)
-      }
-    }.padding(22).frame(width: 600, height: 650)
-  }
-}
-
 struct ConnectionView: View {
   @EnvironmentObject var store: AppStore
   @Environment(\.dismiss) var dismiss
@@ -431,6 +384,7 @@ struct ConnectionView: View {
   @State var platform = 0
   @State private var target = 0
   @State private var showCertificateGuide = false
+  @State private var certificateCheckID = 0
   @State private var showSocketHelp = false
   private var configurationLocked: Bool {
     store.state == .running || store.state == .starting || store.state == .stopping
@@ -480,13 +434,11 @@ struct ConnectionView: View {
               .font(.caption).foregroundStyle(.secondary)
             Text("当前系统：\(LocalCertificateGuide.systemName)")
               .font(.caption).foregroundStyle(.secondary)
-            Button("安装本机 HTTPS 证书与说明…") { showCertificateGuide = true }
-            Text("首次抓取 HTTPS，请按当前 macOS 的说明添加并信任 CA 证书。")
-              .font(.caption).foregroundStyle(.secondary)
             DiagnosticsView(port: store.port,
-              certificateURL: store.certificateDirectory.appendingPathComponent("mitmproxy-ca-cert.cer"),
+              certificateDirectory: store.certificateDirectory,
               engineRunning: store.state == .running,
               onInstall: { showCertificateGuide = true })
+              .id(certificateCheckID)
             if store.localProxyRestoreNeeded {
               Button("重试恢复原系统代理") { store.retryLocalProxyRestore() }.disabled(store.localCaptureBusy)
               Button("保留当前代理，停止接管…") { store.keepExternalProxySettings() }.disabled(store.localCaptureBusy)
@@ -567,8 +519,8 @@ struct ConnectionView: View {
           }
         }.padding(22)
       }
-    }.frame(width: 600, height: 680).sheet(isPresented: $showCertificateGuide) {
-      LocalCertificateGuide()
+    }.frame(width: 600, height: 680).sheet(isPresented: $showCertificateGuide, onDismiss: { certificateCheckID += 1 }) {
+      LocalCertificateGuide(directory: store.certificateDirectory, copy: store.copy)
     }.onAppear {
       store.refreshAddresses()
       repairAddressSelection()
