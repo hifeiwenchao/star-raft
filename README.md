@@ -77,7 +77,19 @@ conda run --name star-raft python -m unittest discover -s engine -p 'test_*.py' 
 open dist/星舟.app
 ```
 
-运行 `./scripts/build-dmg.sh` 生成可分享的 `dist/星舟.dmg`。在 Intel Mac 上同一脚本生成 `dist/x86_64/星舟.dmg`。在 Apple Silicon 上交叉构建时，设置 `STAR_RAFT_ARCH=x86_64` 和 `STAR_RAFT_PYTHON_PREFIX` 指向含 PyInstaller 和 PyCryptodome 的 Intel Conda 环境，并使用 Rosetta 执行验证。构建时会下载并校验固定版本的官方引擎。默认使用本机临时签名；公开分发时，用 `STAR_RAFT_SIGN_IDENTITY` 指定 Developer ID Application 身份，并用 `STAR_RAFT_NOTARY_PROFILE` 指定公证钥匙串配置。
+运行 `./scripts/build-dmg.sh` 生成 `dist/星舟.dmg`，Intel Mac 上输出到 `dist/x86_64/星舟.dmg`。构建会下载并校验固定版本的官方引擎。默认采用临时签名，供本机测试。
+
+### macOS 公开分发
+
+在 Xcode 登录有 Developer ID 签名权限的 Apple 开发者账户。将示例中的 `TEAMID1234` 替换为团队的 10 位 ID 后运行以下命令。
+
+```sh
+STAR_RAFT_XCODE_TEAM_ID=TEAMID1234 ./scripts/build-dmg.sh
+```
+
+Xcode 会自动签署应用并向 Apple 提交公证。脚本验证应用内的公证票据、Gatekeeper 评估结果和内置程序后再制作镜像。此方式的签名和票据位于 `星舟.app`，外层 DMG 仅用于打包。
+
+如需同时签署 DMG，使用本地 Developer ID Application 身份和公证配置。GitHub 正式标签构建也要求完整的签名与公证凭据。两种签名方式、Intel 交叉构建和校验命令见[发布与更新](docs/UPDATES.md#macos-发布配置)。
 
 ## 使用边界与文档
 

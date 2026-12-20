@@ -322,3 +322,11 @@ Swift消息模型optional兼容旧会话，按flowID增量合并，普通snapsho
 
 - 177 项 Swift、98 项 Python 测试通过，Tk 界面自检和引擎运行时测试通过。使用模拟 IPS、Python 隔离子进程未捕获异常和模拟 HTTP 响应验证授权、补报、去重、字段过滤及重试。
 - Swift 与 Python 各两份样本通过本地 SudoThink `crash_validator`。线上只用空对象验证路由，返回 HTTP 422 `invalid app_id`，未提交有效测试事件，未验证生产入库和后台展示。
+
+## 2026-12-20 macOS Developer ID 签名与 Apple 公证
+
+- 在 Apple Silicon、macOS 27.2、Xcode 27.3 上通过 Xcode 自动签署并公证 1.0.0 的 arm64 和 x86_64 应用，Intel 版在 Rosetta 下验证。两个应用均通过 `codesign --verify --deep --strict`、`xcrun stapler validate` 和 Gatekeeper 检查，来源均为 `Notarized Developer ID`。公证票据装订在应用内，外层 DMG 未单独签名或公证。
+- 挂载并校验两份 DMG，检查应用标识、版本、源码资源、安装快捷方式和镜像校验和。复制到隔离目录并添加下载隔离标记，两个应用均通过 `syspolicy_check distribution`。逐一核对 arm64 的 107 个和 x86_64 的 111 个 Mach-O 文件的 Developer ID、团队、时间戳和架构。
+- 两个版本的 JavaScript 和 Python 解密器、临时 CA 生成、本地 HTTP 转发和响应捕获通过。Intel 版内置引擎首次公证后在加载 `ctypes` 时未能启动。仅为 x86_64 的 `mitmdump` 恢复上游的 `allow-unsigned-executable-memory` 权限后重新签名公证，运行验证通过。主应用无需此权限。
+- 177 项 Swift、98 项 Python、2 项发布清单测试通过。隔离构建验证默认临时签名。正式签名检查拒绝临时签名、错误团队和资源被修改的副本。五项 GitHub 凭据逐一留空时均在操作钥匙串前停止。
+- 模拟 Xcode 处理中的重复查询、导出失败和内容损坏，确认不重复上传且已提交的归档在失败时保留。模拟钥匙串公证拒绝、票据和 Gatekeeper 校验失败，旧镜像保持不变。未使用真实的可导入私钥运行 GitHub 标签发布，未创建新版 Release。

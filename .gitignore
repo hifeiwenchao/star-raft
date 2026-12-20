@@ -11,7 +11,16 @@ work/
 *.key
 *.pem
 *.cer
+*.pfx
+*.csr
+*.certSigningRequest
+*.provisionprofile
+*.mobileprovision
+*.keychain
 *.keychain-db
+*.xcarchive/
+*.xcdistributionlogs/
+Packaging.log
 *.starraft
 *.har
 

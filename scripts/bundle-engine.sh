@@ -51,4 +51,20 @@ engine="$scratch/mitmproxy.app/Contents/MacOS/mitmdump"
 [[ -x "$engine" ]] || { echo "引擎归档缺少 mitmdump" >&2; exit 1; }
 /usr/bin/lipo "$engine" -verify_arch "$STAR_RAFT_ARCH"
 /usr/bin/codesign --verify --deep --strict "$scratch/mitmproxy.app"
+if [[ -n "${STAR_RAFT_XCODE_TEAM_ID:-}" ]]; then
+  # Xcode re-signs Mach-O files but skips the upstream shell launcher, which
+  # would invalidate the enclosing bundle. Use the native entry point we run.
+  contents="$scratch/mitmproxy.app/Contents"
+  /usr/bin/codesign --remove-signature "$scratch/mitmproxy.app"
+  /usr/bin/plutil -replace CFBundleExecutable -string mitmdump "$contents/Info.plist"
+  /usr/bin/plutil -replace CFBundleIdentifier -string com.feiwenchao.star-raft.mitmdump "$contents/Info.plist"
+  /bin/rm "$contents/MacOS/"{.mitmproxy-wrapper,mitmproxy,mitmweb}
+  # The Intel Python runtime uses libffi executable closures when importing
+  # ctypes. Keep this upstream exception on mitmdump alone, not the host app.
+  args=(--force --sign - --options runtime)
+  if [[ "$STAR_RAFT_ARCH" == x86_64 ]]; then
+    args+=(--entitlements "$project_root/packaging/mitmdump-x86_64.entitlements")
+  fi
+  /usr/bin/codesign "${args[@]}" "$scratch/mitmproxy.app"
+fi
 mv "$scratch/mitmproxy.app" "$destination"
