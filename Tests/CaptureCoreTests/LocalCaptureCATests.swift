@@ -143,6 +143,19 @@ final class LocalCaptureCATests: XCTestCase {
     XCTAssertThrowsError(try LocalCaptureCA.read(from: folder)) { XCTAssertEqual($0 as? Failure, .invalid) }
   }
 
+  func testSingleDERObjectRequiredEvenWhenBothFilesContainTheSameExtraData() throws {
+    try generate()
+    let der = try Data(contentsOf: cer)
+    for bytes in [der + der, der + Data([0]), Data(der.dropLast()), Data([0x30, 0x80, 0, 0])] {
+      try bytes.write(to: cer)
+      let text = "-----BEGIN CERTIFICATE-----\n" + bytes.base64EncodedString() + "\n-----END CERTIFICATE-----\n"
+      try Data(text.utf8).write(to: pem)
+      XCTAssertThrowsError(try LocalCaptureCA.read(from: folder)) { XCTAssertEqual($0 as? Failure, .invalid) }
+      try der.write(to: cer)
+      XCTAssertThrowsError(try LocalCaptureCA.read(from: folder)) { XCTAssertEqual($0 as? Failure, .invalid) }
+    }
+  }
+
   func testInsecureDirectoryOrPublicFilesCannotBeUsedForTrust() throws {
     try generate()
     let linkedFolder = folder.appendingPathComponent("link")

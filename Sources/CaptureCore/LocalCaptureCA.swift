@@ -65,7 +65,8 @@ public struct LocalCaptureCA: Equatable, Sendable {
     } else {
       data = bytes
     }
-    guard let certificate = SecCertificateCreateWithData(nil, data as CFData),
+    guard hasSingleDERSequence(data),
+      let certificate = SecCertificateCreateWithData(nil, data as CFData),
       SecCertificateCopyData(certificate) as Data == data else { throw Failure.invalid }
     var commonName: CFString?
     guard SecCertificateCopyCommonName(certificate, &commonName) == errSecSuccess, commonName as String? == "mitmproxy",
@@ -82,6 +83,19 @@ public struct LocalCaptureCA: Equatable, Sendable {
     let now = Date.timeIntervalSinceReferenceDate
     guard start.doubleValue <= now, now <= end.doubleValue else { throw Failure.expired }
     return data
+  }
+
+  // Security.framework may preserve or trim trailing data depending on the macOS version.
+  // Check the outer SEQUENCE length before parsing. With a 64 KiB input limit, a canonical
+  // DER length fits in at most two octets following the length marker.
+  private static func hasSingleDERSequence(_ data: Data) -> Bool {
+    guard data.first == 0x30, let marker = data.dropFirst().first else { return false }
+    if marker < 0x80 { return data.count == 2 + Int(marker) }
+    let count = Int(marker & 0x7f)
+    let lengthBytes = data.dropFirst(2).prefix(count)
+    guard (1...2).contains(count), lengthBytes.count == count, lengthBytes.first != 0 else { return false }
+    let length = lengthBytes.reduce(0) { ($0 << 8) | Int($1) }
+    return length >= 128 && data.count == 2 + count + length
   }
 
   /// Network fetches are disabled. A diagnostic check never opens Keychain Access or requests authorization.
