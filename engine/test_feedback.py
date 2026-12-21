@@ -45,6 +45,8 @@ class FeedbackTests(unittest.TestCase):
         self.image = fb.prepare_image(image_bytes())
 
     def test_offline_gate_precedes_upload_and_submit(self):
+        self.assertIn('90 天', fb.PRIVACY)
+        self.assertIn('无需登录', fb.PRIVACY)
         with patch('http.client.HTTPSConnection', side_effect=AssertionError('network is disabled')):
             for draft in (fb.Draft(content='example'), fb.Draft(images=(self.image,))):
                 with self.assertRaisesRegex(fb.FeedbackError, '尚未开放'):

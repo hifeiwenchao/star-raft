@@ -58,7 +58,12 @@ def verify_feedback_ui(app):
     panel.reset()
     if panel.images or panel.warning.winfo_manager() or panel.email.get() or panel.content.get('1.0', 'end-1c'):
         raise RuntimeError('新建反馈未清除旧内容')
+    panel.email.set('user@example.com')
+    panel.content.insert('1.0', 'temporary draft')
+    panel.add_images([feedback.prepare_image(buf.getvalue())])
     panel.close()
+    if panel.images or panel.operation or panel.email.get() or panel.email.trace_info():
+        raise RuntimeError('关闭窗口后未清除草稿或释放监听器')
 
 
 def verify_capture_ui(app):

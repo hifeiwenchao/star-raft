@@ -53,6 +53,8 @@ final class FeedbackTests: XCTestCase {
   }
 
   func testClosedByDefaultBeforeAnyUploadOrSubmit() async throws {
+    XCTAssertTrue(FeedbackDraft.privacy.contains("90 天"))
+    XCTAssertTrue(FeedbackDraft.privacy.contains("无需登录"))
     XCTAssertFalse(FeedbackSubmission.isAvailable)
     guard !FeedbackSubmission.isAvailable else { return }
     for draft in try [FeedbackDraft(content: "test"), FeedbackDraft(images: [image()])] {

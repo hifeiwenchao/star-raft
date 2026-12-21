@@ -42,7 +42,7 @@ public enum FeedbackCategory: String, CaseIterable, Sendable {
 }
 
 public struct FeedbackDraft: Sendable {
-  public static let privacy = "截图将通过公开链接展示，拿到链接的人无需登录即可查看。请先遮挡账号、密钥和个人信息。邮箱选填，仅用于联系。"
+  public static let privacy = "截图将通过公开链接展示，拿到链接的人无需登录即可查看。请先遮挡账号、密钥和个人信息。邮箱选填，仅用于联系。反馈和截图保留 90 天，下架后也无法收回他人已保存的副本。"
   public let content: String
   public let category: FeedbackCategory
   public let email: String

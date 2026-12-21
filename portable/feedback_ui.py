@@ -68,10 +68,10 @@ class FeedbackPanel:
         ttk.Label(row, text='最多 3 张静态 PNG、JPEG 或 WebP，每张不超过 5 MiB').pack(side='left')
         self.tiles = ttk.Frame(panel)
         self.tiles.pack(fill='x')
-        notice = (feedback.PRIVACY if feedback.SUBMISSION_ENABLED else
-                  '截图仅在本机预览。将来若提交截图，拿到公开链接的人无需登录即可查看。请先遮挡账号、密钥和个人信息。')
+        notice = ('提交截图后，' if feedback.SUBMISSION_ENABLED else '截图仅在本机预览。将来若提交截图，')
+        notice += '拿到公开链接的人无需登录即可查看。请先打码，下架后也无法收回他人已保存的副本。'
         self.warning = ttk.Label(panel, text=notice, justify='left', wraplength=500)
-        note('反馈独立于使用统计和崩溃报告，不附带安装 ID、日志或抓包记录。')
+        note('正式提交后，服务端会保留反馈和截图 90 天。反馈独立于使用统计和崩溃报告，不附带安装 ID、日志或抓包记录。')
         ttk.Label(panel, textvariable=self.message, wraplength=500, justify='left').pack(fill='x', pady=3)
         row = ttk.Frame(panel)
         row.pack(fill='x', pady=(6, 0))
@@ -82,7 +82,7 @@ class FeedbackPanel:
         self.close_button = ttk.Button(row, text='关闭', command=self.close)
         self.close_button.pack(side='right', padx=6)
         self.new_button = ttk.Button(row, text='新建反馈', command=self.reset)
-        self.email.trace_add('write', lambda *_: self.edited())
+        self.email_trace = self.email.trace_add('write', lambda *_: self.edited())
         self.refresh()
 
     def draft(self):
@@ -260,9 +260,16 @@ class FeedbackPanel:
         self.window.after(60, check)
 
     def close(self):
+        if self.closed:
+            return
         self.cancel.set()
         if self.busy:
             self.message.set('正在停止…')
             return
         self.closed = True
+        self.email.trace_remove('write', self.email_trace)
+        self.email.set('')
+        self.images.clear()
+        self.operation = None
+        self.message.set('')
         self.window.destroy()

@@ -192,8 +192,11 @@ struct FeedbackPanel: View {
           }
         }
         Text(FeedbackSubmission.isAvailable ? FeedbackDraft.privacy :
-          "截图仅在本机预览。将来若提交截图，拿到公开链接的人无需登录即可查看。请先遮挡账号、密钥和个人信息。")
+          "截图仅在本机预览。将来若提交截图，拿到公开链接的人无需登录即可查看。请先打码，下架后也无法收回他人已保存的副本。")
           .font(.callout).foregroundStyle(.secondary)
+      }
+      if !FeedbackSubmission.isAvailable || form.images.isEmpty {
+        Text("正式提交后，服务端会保留反馈和截图 90 天。").font(.caption).foregroundStyle(.secondary)
       }
       Text("反馈独立于使用统计和崩溃报告，不附带安装 ID、日志或抓包记录。")
         .font(.caption).foregroundStyle(.secondary)
