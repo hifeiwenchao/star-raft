@@ -33,6 +33,37 @@ class RetentionTests(unittest.TestCase):
         self.assertTrue(topic_matches('dev', 'dev/#'))
         self.assertEqual(field(flow['responseBody']['text'], 'data.0.id'), '2')
 
+    def test_combined_query_skips_payloads_rejected_by_metadata(self):
+        from portable.filters import matches
+        from unittest.mock import patch
+        import json
+        flow = dict(method='GET', statusCode=200, responseBody=dict(text='{"a":null}'))
+        with patch('portable.filters.json.loads', wraps=json.loads) as parse:
+            for query in ('json:a status:>=400', '-json:a -method:GET', 'json:a is:error'):
+                self.assertFalse(matches(flow, (), False, query))
+            parse.assert_not_called()
+        flow['statusCode'] = 503
+        for query in ('json:a status:>=400', 'status:>=400 json:a', 'json:a -status:<400'):
+            self.assertTrue(matches(flow, (), False, query))
+        self.assertFalse(matches(flow, (), False, '-json:a'))
+        self.assertTrue(matches(flow, (), False, '-json:missing'))
+
+    def test_combined_search_respects_nested_json_and_numeric_units(self):
+        from portable.filters import matches
+        flow = dict(method='POST', statusCode=400, startedAt=1, endedAt=2.5,
+                    requestBody=dict(text='{"data":"[{\\"id\\":0}]"}'),
+                    responseBody=dict(text='invalid', byteCount=2048, mimeType='application/json'))
+        query = 'json:data.0.id -duration:>1.5s size:>=2kb is:error'
+        self.assertTrue(matches(flow, (), False, query))
+        self.assertFalse(matches(flow, (), False, 'json:data.0.id status:invalid'))
+        self.assertTrue(matches(flow, (), False, 'json:data.0.id -status:invalid'))
+        self.assertFalse(matches(flow, (), False, 'json:data.0.missing'))
+
+    def test_unfinished_body_search_keeps_requests_without_payloads(self):
+        from portable.filters import matches
+        self.assertTrue(matches({'method': 'GET'}, (), False, 'method:GET body:'))
+        self.assertFalse(matches({'method': 'GET'}, (), False, 'method:GET body:query'))
+
     def test_high_volume(self):
         model = CaptureModel(max_flows=2000, max_messages=50)
         model.apply(dict(type='request', flow=dict(id='ws', webSocket=dict(state='open'))), 10)

@@ -213,4 +213,64 @@ final class FlowActionsTests: XCTestCase {
     ok.statusCode = 404
     XCTAssertEqual(FlowActions.filter([ok], query: "", method: "GET", status: "4xx", host: "").count, 0)
   }
+
+  func testFailurePickerIncludesHTTPAndTransportErrorsJustLikeTheTree() {
+    var offline = flow("offline")
+    offline.statusCode = nil
+    offline.error = "offline"
+    var pending = flow("pending")
+    pending.statusCode = nil
+    pending.endedAt = nil
+    var forbidden = flow("forbidden")
+    forbidden.statusCode = 403
+    var unavailable = flow("unavailable")
+    unavailable.statusCode = 503
+    unavailable.endedAt = nil
+    let rows = [flow("ok"), offline, forbidden, pending, unavailable]
+    func ids(_ status: String, query: String = "") -> [String] {
+      FlowActions.filter(rows, query: query, method: "", status: status, host: "").map(\.id)
+    }
+    let failures = ["offline", "forbidden", "unavailable"]
+    XCTAssertEqual(rows.filter { RequestVisualState(flow: $0) == .failed }.map(\.id), failures)
+    XCTAssertEqual(ids("失败"), failures)
+    XCTAssertEqual(ids("", query: "is:error"), failures)
+    XCTAssertEqual(ids("网络错误"), ["offline"])
+    XCTAssertEqual(ids("进行中"), ["pending"])
+    XCTAssertEqual(ids("4xx"), ["forbidden"])
+    XCTAssertEqual(ids("5xx"), ["unavailable"])
+    XCTAssertEqual(ids("失败", query: "-status:>=500"), ["offline", "forbidden"])
+  }
+
+  func testCombinedSearchPreservesOrderNegationAndJSONNull() {
+    var server = flow("server")
+    server.statusCode = 503
+    server.responseBody = .init(text: #"{"data":[{"id":null}]}"#, base64: nil, byteCount: 2048, truncated: false, mimeType: "application/json")
+    var client = flow("client")
+    client.statusCode = 400
+    client.requestBody = .init(text: #"{"data":"[{\"id\":0}]"}"#, base64: nil, byteCount: 24, truncated: false, mimeType: "application/json")
+    var missing = server
+    missing.id = "missing"
+    missing.responseBody?.text = #"{"data":[{}]}"#
+    var ok = server
+    ok.id = "ok"
+    ok.statusCode = 200
+    var favorite = CaptureAnnotation()
+    favorite.isFavorite = true
+    ok.annotation = favorite
+    client.annotation = favorite
+    let rows = [server, missing, ok, client]
+    func ids(_ query: String, status: String = "", annotation: CaptureAnnotationFilter = .all) -> [String] {
+      FlowActions.filter(rows, query: query, method: "POST", status: status, host: "EXAMPLE", annotation: annotation).map(\.id)
+    }
+    for query in ["json:data.0.id status:>=400", "status:>=400 json:data.0.id", "json:data.0.id -status:<400"] {
+      XCTAssertEqual(ids(query), ["server", "client"])
+    }
+    XCTAssertEqual(ids("json:data.0.id", status: "失败"), ["server", "client"])
+    XCTAssertEqual(ids("json:data.0.id -body:unrelated", status: "失败", annotation: .favorites), ["client"])
+    XCTAssertEqual(ids("json:data.0.id", annotation: .favorites), ["ok", "client"])
+    XCTAssertEqual(ids("-json:data.0.id status:>=400"), ["missing"])
+    XCTAssertEqual(ids("json:data.0.id size:>=2kb duration:<=1s -is:error"), ["ok"])
+    XCTAssertEqual(ids("json:data.0.id status:invalid"), [])
+    XCTAssertEqual(ids("json:data.0.id -status:invalid"), ["server", "ok", "client"])
+  }
 }

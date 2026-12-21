@@ -389,9 +389,8 @@ final class AppStore: ObservableObject {
       filteredTreeIdentity = sessionTreeIdentity
       return
     }
-    let matches = FlowActions.filter(
-      flows, query: search, method: methodFilter, status: statusFilter, host: hostFilter, protocolFilter: protocolFilter)
-    filteredFlows = annotationFilter == .all ? matches : matches.filter { annotationFilter.includes($0.annotation) }
+    filteredFlows = FlowActions.filter(flows, query: search, method: methodFilter, status: statusFilter,
+      host: hostFilter, protocolFilter: protocolFilter, annotation: annotationFilter)
     if collapseDuplicates {
       let groups = RequestGroups(filteredFlows)
       visibleTree = RequestTreeSnapshot(flows: groups.rows, counts: groups.counts)

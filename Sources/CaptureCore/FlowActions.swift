@@ -40,30 +40,41 @@ public enum FlowActions {
     return prefix + (arguments + ["--url", quoted(url)]).joined(separator: " ")
   }
 
-  public static func filter(_ flows: [CaptureFlow], query: String, method: String, status: String, host: String, protocolFilter: String = "") -> [CaptureFlow] {
+  public static func filter(_ flows: [CaptureFlow], query: String, method: String, status: String, host: String,
+    protocolFilter: String = "", annotation: CaptureAnnotationFilter = .all) -> [CaptureFlow] {
     let predicate = CaptureQuery.predicate(query)
+    let matchesStatus = statusPredicate(status)
+    let protocolName = protocolFilter.lowercased()
+    let host = host.lowercased()
     return flows.filter { flow in
-      let matchesQuery = predicate(flow)
-      let matchesMethod = method.isEmpty || flow.method.caseInsensitiveCompare(method) == .orderedSame
-      let matchesHost = host.isEmpty || flow.host.lowercased().contains(host.lowercased())
-        || URLComponents(string: flow.effectiveURL)?.host?.lowercased().contains(host.lowercased()) == true
-      let matchesStatus: Bool
-      switch status.lowercased() {
-      case "": matchesStatus = true
-      case "失败": matchesStatus = flow.error != nil
-      case "进行中": matchesStatus = (flow.webSocket.map({ $0.state == "open" }) ?? (flow.endedAt == nil)) && flow.error == nil
-      case "2xx", "3xx", "4xx", "5xx":
-        matchesStatus = flow.statusCode.map { $0 / 100 == Int(status.prefix(1)) } ?? false
-      default: matchesStatus = Int(status).map { flow.statusCode == $0 } ?? false
+      // Reject rows using the picker values before inspecting bodies or message history.
+      guard matchesStatus(flow), method.isEmpty || flow.method.caseInsensitiveCompare(method) == .orderedSame,
+        annotation == .all || annotation.includes(flow.annotation) else { return false }
+      switch protocolName {
+      case "http" where flow.webSocket != nil, "websocket" where flow.webSocket == nil: return false
+      case "mqtt":
+        guard let name = flow.webSocket?.subprotocol?.lowercased(),
+          ["mqtt", "mqttv3.1", "mqttv3.1.1"].contains(name) else { return false }
+      default: break
       }
-      let matchesProtocol: Bool
-      switch protocolFilter.lowercased() {
-      case "http": matchesProtocol = flow.webSocket == nil
-      case "websocket": matchesProtocol = flow.webSocket != nil
-      case "mqtt": matchesProtocol = flow.webSocket?.subprotocol.map { ["mqtt", "mqttv3.1", "mqttv3.1.1"].contains($0.lowercased()) } == true
-      default: matchesProtocol = true
-      }
-      return matchesQuery && matchesMethod && matchesHost && matchesStatus && matchesProtocol
+      guard host.isEmpty || flow.host.lowercased().contains(host)
+        || URLComponents(string: flow.effectiveURL)?.host?.lowercased().contains(host) == true else { return false }
+      return query.isEmpty || predicate(flow)
+    }
+  }
+
+  private static func statusPredicate(_ status: String) -> (CaptureFlow) -> Bool {
+    switch status.lowercased() {
+    case "": return { _ in true }
+    case "失败": return { RequestVisualState(flow: $0) == .failed }
+    case "网络错误": return { $0.error != nil }
+    case "进行中": return { RequestVisualState(flow: $0) == .receiving }
+    case "2xx", "3xx", "4xx", "5xx":
+      let group = Int(status.prefix(1))
+      return { flow in flow.statusCode.map { $0 / 100 == group } ?? false }
+    default:
+      guard let code = Int(status) else { return { _ in false } }
+      return { $0.statusCode == code }
     }
   }
 

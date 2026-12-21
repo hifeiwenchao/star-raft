@@ -22,6 +22,18 @@ final class CaptureSessionTests: XCTestCase {
     XCTAssertThrowsError(try CaptureSessionCodec.flows(from: JSONSerialization.data(withJSONObject: object)))
     XCTAssertThrowsError(try CaptureSessionCodec.flows(from: Data("garbage".utf8)))
   }
+  func testLargeDocumentStillEnforcesSingleConnectionBudget() {
+    var flow = CaptureFlow.fixture()
+    flow.webSocket = .init(state: "closed")
+    let payload = String(repeating: "a", count: SocketMessage.maximumBytes)
+    flow.socketMessages = (0..<129).map { index in
+      SocketMessage(id: String(index), timestamp: 1, fromClient: false, kind: "text",
+        text: payload, byteCount: payload.utf8.count, truncated: false)
+    }
+    XCTAssertThrowsError(try CaptureSessionCodec.data(for: [flow])) { error in
+      XCTAssertTrue(error.localizedDescription.contains("16 MiB"))
+    }
+  }
   func testRejectsOutOfRangeMetadataAndRestoresStoreBudget() throws {
     var flow = CaptureFlow.fixture()
     flow.port = 0

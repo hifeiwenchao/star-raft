@@ -13,7 +13,10 @@ public enum CaptureSessionCodec {
   }
   public static func data(for flows: [CaptureFlow]) throws -> Data {
     try validate(flows)
-    let data = try JSONEncoder().encode(Document(version: 1, savedAt: Date().timeIntervalSince1970, flows: flows))
+    let encoder = JSONEncoder()
+    // Preserve the portable writer's compact text and Base64 representation on re-save.
+    encoder.outputFormatting = .withoutEscapingSlashes
+    let data = try encoder.encode(Document(version: 1, savedAt: Date().timeIntervalSince1970, flows: flows))
     guard data.count <= maximumFileBytes else { throw SessionError(message: "会话超过 128 MiB，请减少记录后重试。") }
     return data
   }
@@ -83,8 +86,13 @@ public enum CaptureSessionCodec {
         flowSocketBytes += message.retainedBytes
       }
       socketBytes += flowSocketBytes
-      guard flowSocketBytes <= 16 * 1024 * 1024, socketBytes <= 64 * 1024 * 1024 else {
-        throw SessionError(message: "会话 WebSocket 消息超出保留预算。")
+      // Live capture has a separate, configurable budget. Imported sessions can
+      // span more connections and are bounded by the document limit instead.
+      guard flowSocketBytes <= 16 * 1024 * 1024 else {
+        throw SessionError(message: "会话中单个连接的消息超过 16 MiB。")
+      }
+      guard socketBytes <= maximumFileBytes else {
+        throw SessionError(message: "会话消息总量超过 128 MiB。")
       }
     }
   }
