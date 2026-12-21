@@ -28,6 +28,13 @@ private final class UpdateStub: URLProtocol {
 final class ReleaseUpdateTests: XCTestCase {
   private let source = "https://updates.example.org/app/latest.json"
 
+  func testDownloadRemainsOnVersionOfferedEvenIfLatestChanges() throws {
+    let update = try XCTUnwrap(ReleaseUpdate.parse(Data(fixture.utf8), source: ReleaseUpdate.defaultSource,
+      currentVersion: "1.9.9", platform: "macos-arm64"))
+    XCTAssertEqual(update.url.absoluteString,
+      "https://github.com/hifeiwenchao/star-raft/releases/download/v1.10.0/StarRaft-1.10.0-macos-arm64.dmg")
+  }
+
   func testVersionAndArchitecture() throws {
     for platform in ["macos-x64", "macos-arm64"] {
       let update = try XCTUnwrap(ReleaseUpdate.parse(Data(fixture.utf8), source: source,
@@ -65,6 +72,15 @@ final class ReleaseUpdateTests: XCTestCase {
     XCTAssertEqual(try Data(contentsOf: old), Data("existing".utf8))
     XCTAssertEqual(try Data(contentsOf: downloaded), Data("abc".utf8))
     XCTAssertEqual(downloaded.pathExtension, "dmg")
+  }
+
+  func testDevelopmentHostCannotStageAnUntrustedApp() async throws {
+    let update = try XCTUnwrap(ReleaseUpdate.parse(Data(fixture.utf8), source: source,
+      currentVersion: "1.0.0", platform: ReleaseUpdate.platform))
+    do {
+      _ = try await update.prepareInstallation { _ in XCTFail("Development host must not download") }
+      XCTFail("Expected missing release identity")
+    } catch { XCTAssertEqual(error as? AppUpdateError, .unsignedHost) }
   }
 
   func testMissingReleaseIsNotReportedAsUpToDate() async {

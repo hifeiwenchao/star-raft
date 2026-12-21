@@ -9,6 +9,7 @@ let package = Package(
         .target(name: "CaptureCore"),
         .executableTarget(name: "StarRaftJS", exclude: ["Resources"]),
         .executableTarget(name: "BangCapture", dependencies: ["CaptureCore"]),
-        .testTarget(name: "CaptureCoreTests", dependencies: ["CaptureCore"])
+        .testTarget(name: "CaptureCoreTests", dependencies: ["CaptureCore"]),
+        .testTarget(name: "BangCaptureTests", dependencies: ["BangCapture", "CaptureCore"])
     ]
 )

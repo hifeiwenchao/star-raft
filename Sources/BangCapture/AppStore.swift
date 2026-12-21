@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 
 @MainActor
 final class AppStore: ObservableObject {
-  static let shared = AppStore()
+  static let shared = AppStore(waitForUpdateHandoff: UpdateRelaunch.isUpdateLaunch)
   lazy var decryptionRules = DecryptionRules(directory: certificateDirectory)
   private let preferences: UserDefaults
   let certificateDirectory: URL
@@ -185,7 +185,8 @@ final class AppStore: ObservableObject {
   private var dirty = false
 
   init(preferences: UserDefaults = .standard,
-       certificateDirectory: URL = URL.applicationSupportDirectory.appending(path: "StarRaft", directoryHint: .isDirectory)) {
+       certificateDirectory: URL = URL.applicationSupportDirectory.appending(path: "StarRaft", directoryHint: .isDirectory),
+       waitForUpdateHandoff: Bool = false) {
     self.preferences = preferences
     limits = Retention.load(preferences)
     flowStore = limits.store
@@ -307,6 +308,10 @@ final class AppStore: ObservableObject {
         if self?.localCaptureEnabled == true { self?.restoreLocalProxyAfterFailure() }
       }
     }
+    if !waitForUpdateHandoff { beginStartupRecovery() }
+  }
+
+  private func beginStartupRecovery() {
     localProxyTask = Task { [weak self] in
       guard let self else { return }
       do {
@@ -330,8 +335,9 @@ final class AppStore: ObservableObject {
   }
 
   func startCaptureOnLaunch() {
-    guard !handledCaptureLaunch else { return }
+    guard !handledCaptureLaunch, !isPreparingToQuit else { return }
     handledCaptureLaunch = true
+    if startupRecoveryTask == nil { beginStartupRecovery() }
     let recovery = startupRecoveryTask
     startupTask = Task { [weak self] in
       await recovery?.value
@@ -440,7 +446,8 @@ final class AppStore: ObservableObject {
   }
 
   func start() {
-    guard !isPreparingToQuit, !isSessionBusy, !localProxyRestoreNeeded, state != .starting, state != .running, state != .stopping else { return }
+    guard startupRecoveryTask != nil, !isPreparingToQuit, !isSessionBusy, !localProxyRestoreNeeded,
+      state != .starting, state != .running, state != .stopping else { return }
     guard (1024...65535).contains(port) else {
       notice = "请输入 1024–65535 之间的代理端口。"
       return
@@ -536,6 +543,9 @@ final class AppStore: ObservableObject {
     }
   }
   private func restoreLocalProxy() async -> Bool {
+    // A delayed update launch may be quitting after rollback. The running
+    // original process still owns any proxy backup until handoff succeeds.
+    guard startupRecoveryTask != nil else { return true }
     do {
       try await systemProxy.disable()
       localCaptureEnabled = false
@@ -558,7 +568,7 @@ final class AppStore: ObservableObject {
       self.localCaptureBusy = false
     }
   }
-  func prepareToQuit() async -> Bool {
+  func prepareToQuit(beforeShutdown: @MainActor () async -> Bool = { true }) async -> Bool {
     guard !isPreparingToQuit else { return false }
     isPreparingToQuit = true
     defer { if !isPreparingToQuit { scheduleRecoverySnapshot() } }
@@ -613,14 +623,15 @@ final class AppStore: ObservableObject {
     localCaptureBusy = true
     let restored = await restoreLocalProxy()
     localCaptureBusy = false
-    if restored {
-      if ownsCheckpoint || recoveryTask != nil { clearRecoverySnapshot() }
-      await recoveryCleanup?.value
-    } else {
+    // Commit an update only after saving and restoring the proxy. Keep recovery
+    // data and the running engine available if installation has to roll back.
+    guard restored, await beforeShutdown() else {
       isPreparingToQuit = false
-      scheduleRecoverySnapshot()
+      return false
     }
-    return restored
+    if ownsCheckpoint || recoveryTask != nil { clearRecoverySnapshot() }
+    await recoveryCleanup?.value
+    return true
   }
   func shutdown() {
     recoveryTask?.cancel()

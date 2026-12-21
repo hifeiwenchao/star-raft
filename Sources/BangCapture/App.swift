@@ -88,11 +88,15 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
   func applicationDidFinishLaunching(_ notification: Notification) {
     NSApp.setActivationPolicy(.regular)
     NSApp.activate(ignoringOtherApps: true)
-    AppStore.shared.crashes.launch()
-    AppStore.shared.startCaptureOnLaunch()
-    UpdateController.shared.schedule()
-    let version = UpdateController.installedVersion
-    reporting = Task { [telemetry] in await telemetry.launch(version: version) }
+    reporting = Task { [telemetry] in
+      let ready = await UpdateRelaunch.waitForPreviousInstance()
+      guard !Task.isCancelled else { return }
+      guard ready else { UpdateRelaunch.requestQuit(); return }
+      AppStore.shared.crashes.launch()
+      AppStore.shared.startCaptureOnLaunch()
+      UpdateController.shared.schedule()
+      await telemetry.launch(version: UpdateController.installedVersion)
+    }
   }
 
   func application(_ application: NSApplication, open urls: [URL]) {
@@ -105,14 +109,21 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    let updater = UpdateController.shared
+    updater.beginQuit()
     Task { @MainActor in
       let store = AppStore.shared
-      if await store.prepareToQuit() {
+      let ready = await store.prepareToQuit {
+        await updater.installPending { application in try await UpdateRelaunch.open(application) }
+      }
+      if ready {
         self.reporting?.cancel()
-        UpdateController.shared.cancel()
+        updater.cancel()
         store.shutdown()
-        sender.reply(toApplicationShouldTerminate: true)
-      } else { sender.reply(toApplicationShouldTerminate: false) }
+      } else {
+        updater.quitCancelled(proxyError: store.localProxyRestoreNeeded ? store.notice : nil)
+      }
+      sender.reply(toApplicationShouldTerminate: ready)
     }
     return .terminateLater
   }

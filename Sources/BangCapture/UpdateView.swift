@@ -31,9 +31,9 @@ struct UpdateView: View {
     switch controller.state {
     case .checking: return "正在检查更新…"
     case .current: return "星舟已是最新版本"
-    case .available(let release): return "星舟 \(release.version) 可供下载"
-    case .downloading(_, let progress): return progress >= 1 ? "正在校验安装包…" : "正在下载更新…"
-    case .ready: return "安装包已通过校验"
+    case .available(let release): return "可更新至星舟 \(release.version)"
+    case .downloading(_, let progress): return progress >= 1 ? "正在验证并准备更新…" : "正在下载更新…"
+    case .installing: return "正在安装更新…"
     case .failed: return "无法完成更新"
     }
   }
@@ -44,7 +44,7 @@ struct UpdateView: View {
     case .current: Text("当前安装的版本无需更新。")
     case .available(let release):
       VStack(alignment: .leading, spacing: 10) {
-        Text("\(release.releaseDate)  ·  \(ByteCountFormatter.string(fromByteCount: release.size, countStyle: .file))  ·  \(release.file)")
+        Text("\(release.releaseDate)  ·  \(ByteCountFormatter.string(fromByteCount: release.size, countStyle: .file))")
           .font(.caption).foregroundStyle(.secondary)
         ScrollView {
           VStack(alignment: .leading, spacing: 6) {
@@ -53,33 +53,38 @@ struct UpdateView: View {
             }
           }.frame(maxWidth: .infinity, alignment: .leading)
         }
+        Text("更新完成后，星舟会自动重新打开。").foregroundStyle(.secondary)
       }
     case .downloading(let release, let progress):
       VStack(alignment: .leading) {
-        ProgressView(value: progress)
-        Text("\(release.file)  ·  \(progress.formatted(.percent))").foregroundStyle(.secondary)
+        if progress < 1 {
+          ProgressView(value: progress)
+          Text("星舟 \(release.version)  ·  \(progress.formatted(.percent))").foregroundStyle(.secondary)
+        } else {
+          ProgressView().progressViewStyle(.linear)
+          Text("正在检查安装包、开发者签名和 Apple 公证。").foregroundStyle(.secondary)
+        }
       }
-    case .ready(let file):
+    case .installing(let release, _):
       VStack(alignment: .leading, spacing: 8) {
-        Text(file.lastPathComponent).textSelection(.enabled)
-        Text("保存需要保留的会话并退出星舟，然后将磁盘映像中的星舟拖入「应用程序」替换旧版。")
+        ProgressView().progressViewStyle(.linear)
+        Text("即将重新打开星舟 \(release.version)。").foregroundStyle(.secondary)
       }
-    case .failed(let message): Text(verbatim: message).textSelection(.enabled)
+    case .failed(let message):
+      ScrollView { Text(verbatim: message).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
     }
   }
 
   @ViewBuilder private var actions: some View {
     switch controller.state {
-    case .available(let release):
+    case .available:
       Button("稍后提醒") { controller.close() }.keyboardShortcut(.cancelAction)
-      Button("下载并打开") { controller.download(release) }.keyboardShortcut(.defaultAction)
-    case .downloading: Button("取消下载") { controller.cancel() }.keyboardShortcut(.cancelAction)
+      Button("立即更新") { controller.install() }.keyboardShortcut(.defaultAction)
+    case .downloading: Button("取消更新") { controller.cancel() }.keyboardShortcut(.cancelAction)
     case .failed:
       Button("关闭") { controller.close() }.keyboardShortcut(.cancelAction)
       Button("重新检查") { controller.check() }.keyboardShortcut(.defaultAction)
-    case .ready(let file):
-      Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([file]) }
-      Button("完成") { controller.close() }.keyboardShortcut(.defaultAction)
+    case .installing: EmptyView()
     default: Button("关闭") { controller.close() }.keyboardShortcut(.cancelAction)
     }
   }

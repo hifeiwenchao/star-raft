@@ -2,7 +2,8 @@ import Foundation
 import CryptoKit
 
 public struct ReleaseUpdate: Sendable {
-  public static let defaultSource = "https://github.com/hifeiwenchao/star-raft/releases/latest/download/latest.json"
+  private static let releases = "https://github.com/hifeiwenchao/star-raft/releases"
+  public static let defaultSource = releases + "/latest/download/latest.json"
   public let version: String
   public let releaseDate: String
   public let releaseNotes: [String]
@@ -21,9 +22,21 @@ public struct ReleaseUpdate: Sendable {
     try await checkManifest(source: source, currentVersion: currentVersion)
   }
 
-  public func download(progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
-    let folder = try FileManager.default.url(for: .downloadsDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-    return try await download(to: folder, progress: progress)
+  public func prepareInstallation(progress: @escaping @Sendable (Double) -> Void) async throws -> PreparedAppUpdate {
+    guard let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String else {
+      throw AppUpdateError.unsignedHost
+    }
+    let package = try UpdatePackage(current: current, version: version, team: UpdatePackage.runningTeam())
+    let installed = Bundle.main.bundleURL
+    let workspace = try UpdateWorkspace(installed: installed)
+    let image = try await download(to: workspace.directory, progress: progress)
+    try Task.checkCancellation()
+    try UpdateDiskImage.extract(image, to: workspace.staged)
+    try Task.checkCancellation()
+    return try PreparedAppUpdate(workspace: workspace) { candidate in
+      try package.verify(candidate)
+      try package.checkInstalledVersion(at: installed)
+    }
   }
 }
 
@@ -35,7 +48,7 @@ private enum UpdateError: LocalizedError {
     case .invalidManifest: return "更新清单无效，或缺少对应此 Mac 的安装包。"
     case .unavailable: return "尚未发布更新清单或安装包，请稍后重试。"
     case .status(let code): return "更新服务返回 HTTP \(code)，请稍后重试。"
-    case .verification: return "安装包大小或 SHA-256 校验失败，已取消打开。请重新下载。"
+    case .verification: return "安装包大小或 SHA-256 校验失败，已停止更新。请重新下载。"
     }
   }
 }
@@ -54,7 +67,7 @@ extension ReleaseUpdate {
   }
 
   // Only stable X.Y.Z tags are published by the release workflow.
-  private static func components(_ version: String) throws -> [Int] {
+  static func components(_ version: String) throws -> [Int] {
     let parts = version.split(separator: ".", omittingEmptySubsequences: false)
     guard parts.count == 3 else { throw UpdateError.invalidManifest }
     return try parts.map { part in
@@ -79,10 +92,12 @@ extension ReleaseUpdate {
     guard let manifest = try? JSONDecoder().decode(Manifest.self, from: data) else { throw UpdateError.invalidManifest }
     let current = try components(currentVersion)
     guard current.lexicographicallyPrecedes(try components(manifest.version)) else { return nil }
-    guard let asset = manifest.platforms[platform], asset.size > 0, asset.size <= 1_073_741_824,
+    // A new release may become "latest" while the update window is open.
+    let downloadBase = source == defaultSource ? URL(string: "\(releases)/download/v\(manifest.version)/") : base
+    guard let downloadBase, let asset = manifest.platforms[platform], asset.size > 0, asset.size <= 1_073_741_824,
       asset.file == "StarRaft-\(manifest.version)-\(platform).dmg",
       asset.sha256.utf8.count == 64, asset.sha256.allSatisfy(\.isHexDigit),
-      let url = URL(string: asset.file, relativeTo: base)?.absoluteURL else { throw UpdateError.invalidManifest }
+      let url = URL(string: asset.file, relativeTo: downloadBase)?.absoluteURL else { throw UpdateError.invalidManifest }
     return ReleaseUpdate(version: manifest.version, releaseDate: manifest.releaseDate,
       releaseNotes: manifest.releaseNotes, size: asset.size, file: asset.file, url: url, sha256: asset.sha256.lowercased())
   }
@@ -131,9 +146,9 @@ extension ReleaseUpdate {
     let (temporary, response) = try await session.download(from: url, delegate: delegate)
     defer { try? FileManager.default.removeItem(at: temporary) }
     try Self.validate(response)
-    let result = try verifyAndSave(temporary, to: folder)
+    // The transfer is complete. Hashing, extraction and code signing checks still follow.
     progress(1)
-    return result
+    return try verifyAndSave(temporary, to: folder)
   }
 
   func verifyAndSave(_ temporary: URL, to folder: URL) throws -> URL {
