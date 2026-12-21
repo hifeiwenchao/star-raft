@@ -7,6 +7,9 @@ public enum FlowActions {
   }
 
   public static func curlCommand(for flow: CaptureFlow, useMappedURL: Bool = false) -> String {
+    guard !flow.incompleteRequestBody else {
+      return "# 请求正文不完整或已省略，无法生成可准确重放的命令。"
+    }
     let url = useMappedURL ? flow.effectiveURL : flow.url
     var arguments = ["curl", "--globoff", "--compressed", "--request", quoted(flow.method)]
     for header in flow.requestHeaders where !["content-length", "transfer-encoding", "accept-encoding"].contains(header.name.lowercased()) {
@@ -24,11 +27,11 @@ public enum FlowActions {
     }
     var prefix = ""
     if let body = flow.requestBody {
-      guard !body.truncated, let bytes = bodyData(body) else {
-        return "# 请求正文不完整或已释放，无法生成可准确重放的命令。"
-      }
-      if body.byteCount == 0, bytes.isEmpty {
+      if body.byteCount == 0, body.retainedBytes == 0 {
         return (arguments + ["--url", quoted(url)]).joined(separator: " ")
+      }
+      guard let bytes = bodyData(body) else {
+        return "# 请求正文不完整或已释放，无法生成可准确重放的命令。"
       }
       if body.base64 != nil || body.text?.contains("\0") == true || body.text?.hasPrefix("@") == true || bytes.count >= 65_536 {
         prefix = "printf '%s' \(quoted(bytes.base64EncodedString())) | /usr/bin/base64 -D | "
@@ -50,13 +53,7 @@ public enum FlowActions {
       // Reject rows using the picker values before inspecting bodies or message history.
       guard matchesStatus(flow), method.isEmpty || flow.method.caseInsensitiveCompare(method) == .orderedSame,
         annotation == .all || annotation.includes(flow.annotation) else { return false }
-      switch protocolName {
-      case "http" where flow.webSocket != nil, "websocket" where flow.webSocket == nil: return false
-      case "mqtt":
-        guard let name = flow.webSocket?.subprotocol?.lowercased(),
-          ["mqtt", "mqttv3.1", "mqttv3.1.1"].contains(name) else { return false }
-      default: break
-      }
+      guard protocolName.isEmpty || flow.matchesProtocol(protocolName) else { return false }
       guard host.isEmpty || flow.host.lowercased().contains(host)
         || URLComponents(string: flow.effectiveURL)?.host?.lowercased().contains(host) == true else { return false }
       return query.isEmpty || predicate(flow)
@@ -69,6 +66,7 @@ public enum FlowActions {
     case "失败": return { RequestVisualState(flow: $0) == .failed }
     case "网络错误": return { $0.error != nil }
     case "进行中": return { RequestVisualState(flow: $0) == .receiving }
+    case "记录中断": return { RequestVisualState(flow: $0) == .interrupted }
     case "2xx", "3xx", "4xx", "5xx":
       let group = Int(status.prefix(1))
       return { flow in flow.statusCode.map { $0 / 100 == group } ?? false }

@@ -12,8 +12,8 @@ struct RequestTimeline: View {
   @AppStorage("timelineColumns") private var columns: TableColumnCustomization<CaptureFlow>
   var body: some View {
     let start = flows.map(\.startedAt).min() ?? 0
-    let end = flows.map { $0.endedAt ?? $0.startedAt }.max() ?? start
-    let visible = slow ? flows.filter { ($0.endedAt ?? $0.startedAt) - $0.startedAt >= 1 } : flows
+    let end = flows.map { $0.observedEnd ?? $0.startedAt }.max() ?? start
+    let visible = slow ? flows.filter { ($0.observedEnd ?? $0.startedAt) - $0.startedAt >= 1 } : flows
     VStack {
       HStack {
         Toggle("仅 ≥ 1 秒", isOn: $slow).onChange(of: slow) { _, _ in selected = [] }
@@ -38,7 +38,7 @@ struct RequestTimeline: View {
         TableColumn("请求") { flow in Text(bytes(flow.requestBody)) }.width(72).customizationID("up")
         TableColumn("响应") { flow in Text(bytes(flow.responseBody)) }.width(72).customizationID("down")
         TableColumn("耗时") { flow in
-          if let last = flow.endedAt {
+          if let last = flow.observedEnd {
             let ms = max(0, (last - flow.startedAt) * 1000)
             Text(String(format: "%.0f ms", ms)).foregroundStyle(ms >= 1000 ? Color.orange : Color.primary)
           } else { Text("—") }
@@ -47,7 +47,7 @@ struct RequestTimeline: View {
           GeometryReader { area in
             let span = max(0.001, end - start)
             let width = area.size.width
-            let seconds = max(0, (flow.endedAt ?? flow.startedAt) - flow.startedAt)
+            let seconds = max(0, (flow.observedEnd ?? flow.startedAt) - flow.startedAt)
             Capsule().fill(seconds >= 1 ? Color.orange : Color.accentColor)
               .frame(width: max(2, width * seconds / span), height: 7)
               .offset(x: max(0, width - 2) * (flow.startedAt - start) / span, y: 6)

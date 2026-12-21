@@ -73,7 +73,7 @@ struct RequestFiltersView: View {
             Text("全部协议").tag("")
             Text("HTTP").tag("http")
             Text("WebSocket").tag("websocket")
-            Text("MQTT / WS").tag("mqtt")
+            Text("MQTT（含 WebSocket）").tag("mqtt")
           }
         }
         GridRow {
@@ -89,7 +89,7 @@ struct RequestFiltersView: View {
           Text("状态")
           Picker("状态", selection: $store.statusFilter) {
             Text("全部状态").tag("")
-            ForEach(["2xx", "3xx", "4xx", "5xx", "失败", "网络错误", "进行中"], id: \.self) { Text($0).tag($0) }
+            ForEach(["2xx", "3xx", "4xx", "5xx", "失败", "网络错误", "进行中", "记录中断"], id: \.self) { Text($0).tag($0) }
           }
         }
         GridRow {

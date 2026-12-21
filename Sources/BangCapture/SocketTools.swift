@@ -18,7 +18,7 @@ struct SocketDiagnosticsView: View {
       row("最后一条保留消息", time(flow.socketMessages?.last?.timestamp))
       row("关闭时间", time(flow.webSocket?.endedAt))
       if let code = flow.webSocket?.closeCode { row("关闭代码", String(code)) }
-      if let reason = flow.webSocket?.closeReason ?? flow.error { row("原因", reason) }
+      if let reason = flow.webSocket?.closeReason ?? flow.error ?? flow.captureEndReason?.description { row("原因", reason) }
     }.font(.callout).padding().frame(minWidth: 300).textSelection(.enabled)
   }
   private func row(_ title: String, _ value: String) -> some View {

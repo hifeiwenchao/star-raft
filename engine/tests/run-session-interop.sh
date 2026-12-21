@@ -24,7 +24,49 @@ def round_trip(model, password=None):
 model = session.decode(Path('Tests/Fixtures/session.json').read_bytes())
 restored = round_trip(model, '测试-Interop-1')
 assert restored.favorites == {'demo'} and restored.messages['demo'][0][0]['mqtt'][0]['topic'] == 'sample'
+assert restored.flows['demo']['captureEndReason'] == 'snapshot'
+assert restored.flows['demo']['webSocket'].get('endedAt') is None
 print('PASS Python → Swift → Python encrypted session')
+
+for reason in ('paused', 'stopped', 'failed', 'snapshot'):
+    flow = dict(id='request', url='https://example.test/', host='example.test', scheme='https',
+                method='GET', path='/', port=443, startedAt=1230, httpVersion='HTTP/1.1',
+                requestHeaders=[], responseHeaders=[])
+    model = CaptureModel()
+    model.apply(dict(type='request', flow=flow), memory_size(flow))
+    if reason == 'paused':
+        model.apply_paused(dict(type='response', flow=dict(id='request', statusCode=503, endedAt=1231,
+                                                          responseBody=dict(text='hidden'))))
+    else:
+        model.finish_capture(reason)
+    restored = round_trip(model)
+    row = restored.flows['request']
+    assert row['captureEndReason'] == reason and row.get('responseBody') is None
+    assert row.get('statusCode') == (503 if reason == 'paused' else None)
+    assert row.get('endedAt') == (1231 if reason == 'paused' else None)
+print('PASS paused, stopped, failed and snapshot state')
+
+for password in (None, '测试-Interop-1'):
+    model = session.decode(Path('Tests/Fixtures/session.json').read_bytes())
+    for index, content in enumerate([dict(text='a\0b'), dict(mqtt=[dict(packetType='PUBLISH', topic='t', payloadText='a\0b')])]):
+        msg = dict(id=str(index), timestamp=1232+index, fromClient=True, byteCount=3,
+                   kind='text' if 'text' in content else 'binary', truncated=False, **content)
+        model.apply(dict(type='webSocketMessage', flowID='demo', socketMessage=msg), memory_size(msg))
+    restored = round_trip(model, password)
+    assert [m for m, _ in restored.messages['demo']] == [m for m, _ in model.messages['demo']]
+    print('PASS NUL in text and MQTT payload, encrypted =', bool(password))
+
+model = session.decode(Path('Tests/Fixtures/session.json').read_bytes())
+model.clear_messages('demo')
+packet = dict(packetType='PUBLISH', topic='t', qos=0, payloadText='x')
+for i in range(2000):
+    msg = dict(id=str(i), timestamp=1231+i, fromClient=False, byteCount=240, kind='binary',
+               truncated=False, base64='MAQAAXR4'*40, mqtt=[packet]*40)
+    model.apply(dict(type='webSocketMessage', flowID='demo', socketMessage=msg), memory_size(msg))
+restored = round_trip(model)
+assert not restored.dropped and len(restored.messages['demo']) == 2000
+assert [m for m, _ in restored.messages['demo']] == [m for m, _ in model.messages['demo']]
+print('PASS 2,000 dense messages with 80,000 PUBLISH packets')
 
 # Nine connections fit the default desktop budgets, but together exceed 64 MiB.
 for char, password in [('A', None), ('/', '测试-Interop-1')]:

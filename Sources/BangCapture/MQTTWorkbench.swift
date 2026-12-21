@@ -67,7 +67,7 @@ struct MQTTWorkbench: View {
       (!favorites || mark(row).isFavorite) && (chosenGroup.isEmpty || groupKeys[row.id] == chosenGroup) &&
       (webSocketText || (subscriptions ? row.value.packetType.contains("SUB") : !onlyPublish || row.value.packetType == "PUBLISH")) &&
       (!hidePing || !row.value.packetType.hasPrefix("PING")) &&
-      (topic.isEmpty || (row.value.topics ?? [row.topic]).contains { CaptureQuery.matchesTopic($0, filter: topic) })
+      (topic.isEmpty || row.value.matchesTopic(topic))
     }
   }
   var body: some View {

@@ -5,12 +5,15 @@ import SwiftUI
 enum RequestCopyOption: Int {
   case url, curl, mappedURL, mappedCurl
 
-  func text(for flow: CaptureFlow) -> String {
+  func text(for flow: CaptureFlow) throws -> String {
     switch self {
     case .url: return flow.url
-    case .curl: return FlowActions.curlCommand(for: flow)
     case .mappedURL: return flow.effectiveURL
-    case .mappedCurl: return FlowActions.curlCommand(for: flow, useMappedURL: true)
+    case .curl, .mappedCurl:
+      guard !flow.incompleteRequestBody else {
+        throw RequestDraft.DraftError("请求正文不完整或已省略，无法复制 cURL。请使用完整记录。")
+      }
+      return FlowActions.curlCommand(for: flow, useMappedURL: self == .mappedCurl)
     }
   }
 }
@@ -602,6 +605,7 @@ struct URLTreeTable: NSViewRepresentable {
       let symbol: String
       switch state {
       case .receiving: symbol = "arrow.down.circle"
+      case .interrupted: symbol = "stop.circle"
       case .failed: symbol = "exclamationmark.circle.fill"
       case .complete: symbol = "doc.text"
       case nil: symbol = item.id.hasPrefix("origin:") ? "globe" : "folder.fill"
@@ -640,7 +644,7 @@ struct URLTreeTable: NSViewRepresentable {
         }
         switch requestState {
         case .failed: imageView?.contentTintColor = .systemRed
-        case .receiving: imageView?.contentTintColor = .systemOrange
+        case .receiving, .interrupted: imageView?.contentTintColor = .systemOrange
         case .complete: imageView?.contentTintColor = .secondaryLabelColor
         case nil: imageView?.contentTintColor = .systemBlue
         }

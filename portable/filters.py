@@ -18,6 +18,20 @@ def topic_matches(topic, pattern):
     return len(parts) == len(levels)
 
 
+def packet_topics(packet):
+    if packet.get('topic'):
+        yield packet['topic']
+    yield from (name for name in packet.get('topics') or () if name)
+
+
+def packet_matches(packet, pattern):
+    return any(topic_matches(topic, pattern) for topic in packet_topics(packet))
+
+
+def native_mqtt(flow):
+    return (flow.get('scheme') or '').lower() in ('mqtt', 'mqtts')
+
+
 _MISSING = object()
 
 
@@ -73,15 +87,24 @@ def _matcher(key, raw):
                     return False
             case 'status': return compare(flow.get('statusCode'))
             case 'duration':
-                return flow.get('endedAt') is not None and compare((flow['endedAt'] - flow['startedAt']) * 1000)
+                socket = flow.get('webSocket') or {}
+                if socket.get('state') == 'open' or flow.get('captureEndReason') in ('stopped', 'failed', 'snapshot'):
+                    return False
+                end = socket.get('endedAt')
+                if end is None:
+                    end = flow.get('endedAt')
+                return end is not None and compare((end - flow['startedAt']) * 1000)
             case 'size': return compare((flow.get('responseBody') or {}).get('byteCount'))
             case 'type': return value in (flow.get('responseBody') or {}).get('mimeType', '').lower()
             case 'protocol':
+                if native_mqtt(flow):
+                    return value == 'mqtt'
                 socket = flow.get('webSocket')
                 if value == 'mqtt':
-                    return ((socket or {}).get('subprotocol') or '').lower().startswith('mqtt') or any(m.get('mqtt') for m, _ in messages)
+                    protocol = ((socket or {}).get('subprotocol') or '').lower()
+                    return protocol in ('mqtt', 'mqttv3.1', 'mqttv3.1.1') or any(m.get('mqtt') for m, _ in messages)
                 return value in ('ws', 'websocket') if socket else value == 'http'
-            case 'topic': return any(topic_matches(p['topic'], raw) for m, _ in messages for p in m.get('mqtt') or [] if p.get('topic'))
+            case 'topic': return any(packet_matches(p, raw) for m, _ in messages for p in m.get('mqtt') or ())
             case 'body' | 'json':
                 for side in ('requestBody', 'responseBody'):
                     text = (flow.get(side) or {}).get('text') or ''
@@ -97,8 +120,9 @@ def _matcher(key, raw):
                     return favorite
                 if value == 'mapped':
                     return bool(flow.get('mappedURL'))
-                mime = (flow.get('responseBody') or {}).get('mimeType', '').lower()
-                return value == 'static' and mime.startswith(('image/', 'font/', 'text/css', 'application/javascript'))
+                mime = ((flow.get('responseBody') or {}).get('mimeType') or '').partition(';')[0].strip().lower()
+                return value == 'static' and (mime.startswith(('image/', 'font/')) or
+                                              mime in ('text/css', 'application/javascript'))
             case _:
                 return any(value in str(flow.get(k) or '').casefold() for k in ('url', 'mappedURL', 'method', 'host', 'statusCode'))
     return test

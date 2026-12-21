@@ -11,7 +11,16 @@ public enum CaptureSessionCodec {
     let message: String
     var errorDescription: String? { message }
   }
-  public static func data(for flows: [CaptureFlow]) throws -> Data {
+  public static func data(for snapshot: [CaptureFlow], omitBodies: Bool = false) throws -> Data {
+    let flows = omitBodies ? snapshot.map { original in
+      var flow = original
+      if let body = flow.requestBody, body.truncated || body.byteCount > 0 || body.retainedBytes > 0 {
+        flow.requestBody?.discardPayload(reason: "omitted")
+      }
+      flow.responseBody = nil
+      flow.socketMessages = nil
+      return flow
+    } : snapshot
     try validate(flows)
     let encoder = JSONEncoder()
     // Preserve the portable writer's compact text and Base64 representation on re-save.

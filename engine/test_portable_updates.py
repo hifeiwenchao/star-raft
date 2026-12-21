@@ -35,6 +35,17 @@ class UpdateTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.check()
 
+    def test_download_stays_on_offered_version_when_latest_changes(self):
+        for key in self.manifest['platforms']:
+            with self.subTest(platform=key), patch.object(updates, 'platform_key', return_value=key):
+                with patch.object(updates, 'fetch', return_value=io.BytesIO(json.dumps(self.manifest).encode())):
+                    offer = updates.check(updates.DEFAULT_SOURCE, '1.9.0')
+                expected = 'https://github.com/hifeiwenchao/star-raft/releases/download/v1.10.0/' + offer.filename
+                with patch.object(updates, 'fetch', return_value=io.BytesIO(self.content)) as fetch:
+                    result = updates.download(offer, self.folder, lambda _: None, threading.Event())
+                    fetch.assert_called_once_with(expected)
+                    self.assertEqual(result.read_bytes(), self.content)
+
     def test_invalid_sources_or_asset(self):
         for url in ('http://local', 'https://name:pass@site/test', 'file:///tmp/update', 'https://site/'):
             with self.assertRaises(ValueError):

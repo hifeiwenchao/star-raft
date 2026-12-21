@@ -37,11 +37,24 @@ public struct CapturedBody: Codable, Hashable, Sendable {
     (text?.utf8.count ?? 0) + (base64?.utf8.count ?? 0)
   }
 
-  mutating func discardPayload() {
+  mutating func discardPayload(reason: String = "retained-body-budget") {
     text = nil
     base64 = nil
     truncated = true
-    truncationReason = "retained-body-budget"
+    truncationReason = reason
+  }
+}
+
+public enum CaptureEndReason: String, Codable, Sendable {
+  case paused, stopped, failed, snapshot
+
+  public var description: String {
+    switch self {
+    case .paused: return "暂停录制期间结束"
+    case .stopped: return "抓包已停止"
+    case .failed: return "抓包引擎已退出"
+    case .snapshot: return "离线快照"
+    }
   }
 }
 
@@ -56,6 +69,7 @@ public struct CaptureFlow: Codable, Identifiable, Hashable, Sendable {
   public var httpVersion: String
   public var startedAt: Double
   public var endedAt: Double?
+  public var captureEndReason: CaptureEndReason?
   public var statusCode: Int?
   public var reason: String?
   public var requestHeaders: [Header]
@@ -73,6 +87,48 @@ public struct CaptureFlow: Codable, Identifiable, Hashable, Sendable {
 
   /// The destination actually used by the proxy, retaining the original URL separately.
   public var effectiveURL: String { mappedURL ?? url }
+
+  /// Protocol completion is distinct from stopping the recorder or opening a snapshot.
+  public var observedEnd: Double? {
+    if let reason = captureEndReason, reason != .paused { return nil }
+    if let socket = webSocket {
+      return socket.state == "open" ? nil : socket.endedAt ?? endedAt
+    }
+    return endedAt
+  }
+
+  var awaitingEnd: Bool {
+    if let socket = webSocket { return socket.state == "open" }
+    return endedAt == nil && error == nil && captureEndReason == nil
+  }
+
+  mutating func endCapture(_ reason: CaptureEndReason) {
+    captureEndReason = reason
+    if webSocket?.state == "open" { webSocket?.state = "closed" }
+    if requestBody?.truncationReason == "streamInProgress" {
+      requestBody?.truncationReason = "interruptedBody"
+      requestBody?.truncated = true
+    }
+    if responseBody?.truncationReason == "streamInProgress" {
+      responseBody?.truncationReason = "interruptedBody"
+      responseBody?.truncated = true
+    }
+  }
+
+  /// Older metadata-only files removed the body object entirely. Framing headers
+  /// still tell us when replaying that record as an empty request would be unsafe.
+  public var incompleteRequestBody: Bool {
+    if let body = requestBody {
+      return body.truncated || (body.byteCount > 0 && body.retainedBytes == 0)
+    }
+    return requestHeaders.contains { header in
+      switch header.name.lowercased() {
+      case "transfer-encoding": return true
+      case "content-length": return Int(header.value.trimmingCharacters(in: .whitespaces)) != 0
+      default: return false
+      }
+    }
+  }
 
   public init(
     id: String, url: String, method: String, scheme: String, host: String, path: String, port: Int,

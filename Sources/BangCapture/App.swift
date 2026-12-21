@@ -19,7 +19,7 @@ struct StarRaftApp: App {
         Button("新建请求…") { store.requestToEdit = RequestDraft(method: "GET", url: "") }.keyboardShortcut("n")
         Button("编辑并重发…") { if let flow = store.selectedFlow { store.prepareReplay(flow) } }
           .keyboardShortcut("r", modifiers: [.command, .shift]).disabled(store.selectedFlow == nil)
-        Button("复制 cURL") { if let flow = store.selectedFlow { store.copy(FlowActions.curlCommand(for: flow)) } }
+        Button("复制 cURL") { if let flow = store.selectedFlow { store.copyRequest(flow, option: .curl) } }
           .keyboardShortcut("c", modifiers: [.command, .shift]).disabled(store.selectedFlow == nil)
       }
       CommandGroup(after: .appInfo) {

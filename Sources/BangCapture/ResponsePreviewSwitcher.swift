@@ -53,7 +53,9 @@ private struct PlaintextPane: View {
   @State private var tree = true
   var body: some View {
     Group {
-      if flow.endedAt == nil {
+      if let end = flow.captureEndReason {
+        Text("\(end.description)，未录制完整响应。").foregroundStyle(.secondary)
+      } else if flow.endedAt == nil {
         Text("等待响应完成…").foregroundStyle(.secondary)
       } else if let result, result.input == input {
         if result.failed {
@@ -78,7 +80,7 @@ private struct PlaintextPane: View {
       .task(id: input) {
         let key = input
         result = nil
-        guard flow.endedAt != nil else { return }
+        guard flow.captureEndReason == nil, flow.endedAt != nil else { return }
         do {
           let text = try await PythonDecryption.run(script: rule.script, flow: flow, language: rule.language)
           let json = await Task.detached(priority: .utility) { JSONInspection.parse(text) }.value

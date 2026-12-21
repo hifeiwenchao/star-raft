@@ -52,7 +52,7 @@ struct ContentView: View {
             onMapLocal: store.prepareLocalMapping, onThrottle: store.prepareThrottle, onMock: store.createMock, onDecrypt: openDecryption,
             canReplay: { id in
               guard let flow = request(id) else { return false }
-              return store.state == .running && !store.isReplayingRequest && flow.webSocket == nil
+              return store.state == .running && !store.isReplayingRequest && flow.webSocket == nil && !flow.incompleteRequestBody
             },
             onEditReplay: { id in if let flow = request(id) { store.prepareReplay(flow) } },
             onRepeat: { id in if let flow = request(id) { store.repeatRequest(flow) } },
@@ -61,7 +61,7 @@ struct ContentView: View {
               return flow.effectiveURL != flow.url
             },
             onCopy: { id, option in
-              if let flow = request(id) { store.copy(option.text(for: flow)) }
+              if let flow = request(id) { store.copyRequest(flow, option: option) }
             },
             onAnnotate: { annotationTarget = request($0) })
         }

@@ -1,5 +1,28 @@
 import Foundation
 
+public extension CaptureFlow {
+  /// Native MQTT reuses the socket storage model without a WebSocket handshake.
+  var isNativeMQTT: Bool { scheme.lowercased() == "mqtt" || scheme.lowercased() == "mqtts" }
+  var isWebSocket: Bool { webSocket != nil && !isNativeMQTT }
+  var socketProtocolName: String { isNativeMQTT ? scheme.uppercased() : "WebSocket" }
+  var isMQTT: Bool {
+    if isNativeMQTT { return true }
+    if let name = webSocket?.subprotocol?.lowercased(), ["mqtt", "mqttv3.1", "mqttv3.1.1"].contains(name) {
+      return true
+    }
+    return socketMessages?.contains { $0.mqtt?.isEmpty == false } == true
+  }
+
+  func matchesProtocol(_ name: String) -> Bool {
+    switch name {
+    case "http": return webSocket == nil && !isNativeMQTT
+    case "ws", "websocket": return isWebSocket
+    case "mqtt": return isMQTT
+    default: return false
+    }
+  }
+}
+
 public struct WebSocketInfo: Codable, Hashable, Sendable {
   public var state: String
   public var subprotocol: String?
@@ -30,6 +53,11 @@ public struct MQTTPacket: Codable, Hashable, Sendable {
   var retainedBytes: Int {
     [packetType, topic, payloadText, payloadBase64, error].compactMap { $0 }.reduce(32) { $0 + $1.utf8.count }
       + (topics ?? []).reduce(0) { $0 + $1.utf8.count }
+  }
+
+  public func matchesTopic(_ filter: String) -> Bool {
+    if let topic, !topic.isEmpty, CaptureQuery.matchesTopic(topic, filter: filter) { return true }
+    return topics?.contains { !$0.isEmpty && CaptureQuery.matchesTopic($0, filter: filter) } == true
   }
 }
 

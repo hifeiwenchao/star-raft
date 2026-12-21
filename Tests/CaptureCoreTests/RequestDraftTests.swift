@@ -20,10 +20,49 @@ final class RequestDraftTests: XCTestCase {
 
   func testUnavailableOrTruncatedBodyCannotBecomeSendableDraft() {
     var flow = flow()
-    for body in [CapturedBody(text: "prefix", base64: nil, byteCount: 20, truncated: true, mimeType: "text/plain"), CapturedBody(text: nil, base64: nil, byteCount: 20, truncated: false, mimeType: "text/plain")] {
+    for body in [CapturedBody(text: "prefix", base64: nil, byteCount: 20, truncated: true, mimeType: "text/plain"),
+                 CapturedBody(text: nil, base64: nil, byteCount: 20, truncated: false, mimeType: "text/plain"),
+                 CapturedBody(text: "", base64: nil, byteCount: 20, truncated: false, mimeType: "text/plain"),
+                 CapturedBody(text: nil, base64: "", byteCount: 20, truncated: false, mimeType: "application/octet-stream")] {
       flow.requestBody = body
       XCTAssertThrowsError(try RequestDraft(flow: flow))
+      XCTAssertTrue(FlowActions.curlCommand(for: flow).hasPrefix("#"))
     }
+  }
+
+  func testLegacySessionWithMissingUploadCannotBeReplayedOrCopiedAsCurl() throws {
+    for header in [Header(name: "content-LENGTH", value: " 7 "), Header(name: "Transfer-Encoding", value: "chunked")] {
+      var source = flow()
+      source.requestHeaders = [header]
+      let restored = try CaptureSessionCodec.flows(from: CaptureSessionCodec.data(for: [source]))[0]
+      XCTAssertThrowsError(try RequestDraft(flow: restored))
+      XCTAssertTrue(FlowActions.curlCommand(for: restored).hasPrefix("#"))
+      XCTAssertTrue(FlowActions.curlCommand(for: restored, useMappedURL: true).hasPrefix("#"))
+    }
+    var empty = flow()
+    empty.requestHeaders = [.init(name: "Content-Length", value: "0")]
+    XCTAssertNoThrow(try RequestDraft(flow: empty))
+    XCTAssertTrue(FlowActions.curlCommand(for: empty).hasPrefix("curl "))
+  }
+
+  func testMetadataCopyKeepsOmissionDistinctFromAnEmptyBodyWithoutLengthHeaders() throws {
+    var source = flow()
+    source.requestBody = .init(text: "private", base64: nil, byteCount: 7, truncated: false, mimeType: "text/plain")
+    source.responseBody = source.requestBody
+    source.socketMessages = [.init(id: "m", timestamp: 1, fromClient: true, kind: "text",
+      text: "private", byteCount: 7, truncated: false)]
+    let data = try CaptureSessionCodec.data(for: [source], omitBodies: true)
+    let copy = try CaptureSessionCodec.flows(from: data)[0]
+    XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("private"))
+    XCTAssertEqual(copy.requestBody?.byteCount, 7)
+    XCTAssertNil(copy.socketMessages)
+    XCTAssertThrowsError(try RequestDraft(flow: copy))
+    XCTAssertTrue(FlowActions.curlCommand(for: copy).hasPrefix("#"))
+    XCTAssertEqual(try RequestDraft(flow: source).bodyBase64, "cHJpdmF0ZQ==")
+    source.requestBody = .init(text: "", base64: nil, byteCount: 0, truncated: false, mimeType: "")
+    let empty = try CaptureSessionCodec.flows(from: CaptureSessionCodec.data(for: [source], omitBodies: true))[0]
+    XCTAssertNoThrow(try RequestDraft(flow: empty))
+    XCTAssertTrue(FlowActions.curlCommand(for: empty).hasPrefix("curl "))
   }
 
   func testDecodedTextDropsEncodingAndUpdatesCharset() throws {

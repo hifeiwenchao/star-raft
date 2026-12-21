@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import importlib.util
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -18,6 +19,116 @@ class Writer:
     def close(self): pass
 
 class DebugTests(unittest.IsolatedAsyncioTestCase):
+    async def test_rejected_command_can_retry_or_auto_continue_if_feedback_is_lost(self):
+        for reject_feedback in (False, True):
+            addon, writer = self.make({'breakpoints': [{'id': 'b', 'location': 'example.test'}]})
+            if reject_feedback:
+                send = writer.submit
+                writer.submit = lambda event: False if event['type'] == 'breakpointError' else send(event)
+            with tempfile.TemporaryDirectory() as folder:
+                addon.command_directory = Path(folder)
+                flow = tflow.tflow()
+                flow.request = http.Request.make('POST', 'https://example.test/', b'original')
+                addon.requestheaders(flow)
+                task = asyncio.create_task(addon.request(flow))
+                await asyncio.sleep(0)
+                breakpoint = next(e for e in writer.events if e['type'] == 'breakpoint')
+                path = Path(folder) / (breakpoint['breakpointID'] + '.json')
+                path.write_text('{"action":"invalid"}')
+                if not reject_feedback:
+                    for _ in range(100):
+                        if not path.exists():
+                            break
+                        await asyncio.sleep(.01)
+                    self.assertTrue(any(e['type'] == 'breakpointError' for e in writer.events))
+                    path.write_text('{"action":"continue","request":{"method":"PUT"}}')
+                await asyncio.wait_for(task, timeout=1)
+                self.assertFalse(addon.pending_breakpoints)
+                self.assertFalse(path.exists())
+                self.assertEqual(flow.request.method, 'POST' if reject_feedback else 'PUT')
+                self.assertEqual(flow.request.raw_content, b'original')
+                ends = [e for e in writer.events if e['type'] == 'breakpointEnd']
+                self.assertEqual(len(ends), 1)
+                self.assertEqual('自动继续' in ends[0]['message'], reject_feedback)
+
+    async def test_output_failure_while_sending_breakpoint_ends_wait(self):
+        class BrokenPipe(io.StringIO):
+            def write(self, line):
+                if json.loads(line)['type'] == 'breakpoint':
+                    raise BrokenPipeError
+                return super().write(line)
+
+        writer = addon_module.EventWriter(sink=BrokenPipe())
+        self.addCleanup(writer.close)
+        capture = addon_module.CaptureAddon(writer=writer)
+        capture.settings.current = addon_module.ProxySettings({'breakpoints': [{'id': 'b', 'location': 'example.test'}]})
+        with tempfile.TemporaryDirectory() as folder:
+            capture.command_directory = Path(folder)
+            flow = tflow.tflow()
+            flow.request = http.Request.make('POST', 'https://example.test/', b'payload')
+            capture.requestheaders(flow)
+            await asyncio.wait_for(capture.request(flow), timeout=1)
+            self.assertTrue(writer.closed)
+            self.assertFalse(writer.pending_ends)
+            self.assertFalse(capture.pending_breakpoints)
+            self.assertFalse(capture.breakpoint_buffers)
+            self.assertEqual(flow.request.raw_content, b'payload')
+
+    async def test_interrupted_buffered_upload_remains_incomplete_without_framing_header(self):
+        addon, writer = self.make({'breakpoints': [{'id': 'b', 'location': 'example.test', 'onRequest': True}]})
+        flow = tflow.tflow(err=True)
+        flow.request = http.Request.make('POST', 'https://example.test/upload', b'')
+        flow.request.headers.pop('Content-Length', None)
+        flow.request.raw_content = None
+        addon.requestheaders(flow)
+        addon.error(flow)
+        body = writer.events[-1]['flow']['requestBody']
+        self.assertIsNotNone(body)
+        self.assertTrue(body['truncated'])
+        self.assertEqual(body['truncationReason'], 'interruptedBody')
+        self.assertFalse(addon.breakpoint_buffers)
+
+    async def test_unqueueable_breakpoint_fails_open_without_waiting_for_user(self):
+        writer = addon_module.EventWriter(sink=io.StringIO(), maximum_bytes=4096)
+        self.addCleanup(writer.close)
+        capture = addon_module.CaptureAddon(writer=writer)
+        capture.settings.current = addon_module.ProxySettings({'breakpoints': [{'id':'b','location':'example.test'}]})
+        with tempfile.TemporaryDirectory() as folder:
+            capture.command_directory = Path(folder)
+            flow = tflow.tflow()
+            flow.request = http.Request.make('POST', 'https://example.test/', b'x' * 8192)
+            capture.requestheaders(flow)
+            task = asyncio.create_task(capture.request(flow))
+            try:
+                done, _ = await asyncio.wait({task}, timeout=0.25)
+                self.assertIn(task, done, 'a breakpoint the UI never received must not stall forwarding')
+                await task
+                self.assertFalse(capture.pending_breakpoints)
+                self.assertFalse(capture.breakpoint_buffers)
+                self.assertFalse(flow.metadata.get('capture_paused'))
+                self.assertEqual(flow.request.raw_content, b'x' * 8192)
+                self.assertTrue(writer.drain(1))
+                events = [json.loads(line) for line in writer.sink.getvalue().splitlines()]
+                self.assertFalse(any(e['type'].startswith('breakpoint') for e in events))
+                self.assertTrue(any(e['type'] == 'debugWarning' for e in events))
+            finally:
+                if not task.done():
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+
+    async def test_buffered_upload_headers_are_not_an_empty_request_body(self):
+        addon, writer = self.make({'breakpoints': [{'id': 'b', 'location': 'example.test', 'onRequest': True}]})
+        flow = tflow.tflow()
+        flow.request = http.Request.make('POST', 'https://example.test/upload', b'payload')
+        flow.request.raw_content = None
+        addon.requestheaders(flow)
+        snapshot = writer.events[-1]['flow']
+        self.assertIsNotNone(snapshot['requestBody'])
+        self.assertTrue(snapshot['requestBody']['truncated'])
+        flow.request.raw_content = b'payload'
+        addon._request_complete(flow)
+        self.assertFalse(writer.events[-1]['flow']['requestBody']['truncated'])
+
     def make(self, value):
         writer = Writer()
         addon = addon_module.CaptureAddon(writer)

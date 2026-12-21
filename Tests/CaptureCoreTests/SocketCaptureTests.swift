@@ -175,19 +175,42 @@ final class SocketCaptureTests: XCTestCase {
   }
   func testStoppedOrRestoredSocketIsNoLongerLive() {
     var flow = CaptureFlow.fixture(id: "ws", statusCode: 101)
+    flow.endedAt = nil
     flow.webSocket = WebSocketInfo(state: "open")
-    let store = FlowStore()
-    store.apply(.init(type: "request", flow: flow))
-    store.finishOpenSockets(at: 12, reason: "抓包已停止")
-    XCTAssertEqual(store.flows[0].webSocket?.state, "closed")
-    XCTAssertEqual(store.flows[0].webSocket?.endedAt, 12)
-    XCTAssertEqual(store.flows[0].webSocket?.closeReason, "抓包已停止")
-    XCTAssertNil(store.flows[0].webSocket?.closeCode)
-    XCTAssertEqual(RequestVisualState(flow: store.flows[0]), .complete)
-    var unfinishedHTTP = store.flows[0]
-    unfinishedHTTP.endedAt = nil
-    XCTAssertEqual(RequestVisualState(flow: unfinishedHTTP), .complete)
-    XCTAssertTrue(FlowActions.filter([unfinishedHTTP], query: "", method: "", status: "进行中", host: "").isEmpty)
+    for reason in [CaptureEndReason.stopped, .failed, .snapshot] {
+      let store = FlowStore()
+      XCTAssertTrue(store.apply(.init(type: "request", flow: flow)))
+      XCTAssertTrue(store.finishCapture(reason: reason))
+      XCTAssertFalse(store.finishCapture(reason: .stopped))
+      let ended = store.flows[0]
+      XCTAssertEqual(ended.webSocket?.state, "closed")
+      XCTAssertNil(ended.webSocket?.endedAt)
+      XCTAssertNil(ended.webSocket?.closeReason)
+      XCTAssertNil(ended.webSocket?.closeCode)
+      XCTAssertEqual(ended.captureEndReason, reason)
+      XCTAssertEqual(RequestVisualState(flow: ended), .interrupted)
+      XCTAssertEqual(ended.durationText, reason == .snapshot ? "离线快照" : "记录中断")
+      XCTAssertTrue(FlowActions.filter([ended], query: "", method: "", status: "进行中", host: "").isEmpty)
+    }
+    flow.webSocket = WebSocketInfo(state: "closed", closeCode: 1000, endedAt: 5)
+    XCTAssertEqual(flow.durationText, "4000.0 ms")
+    flow.webSocket?.endedAt = nil
+    XCTAssertEqual(flow.durationText, "耗时未知")
+  }
+  func testOnlyChangesToRetainedContentCountAsSessionEdits() {
+    let store = FlowStore(maxCount: 1)
+    var open = CaptureFlow.fixture(id: "ws")
+    open.webSocket = WebSocketInfo(state: "open")
+    XCTAssertTrue(store.apply(.init(type: "request", flow: open)))
+    XCTAssertFalse(store.apply(.init(type: "update", flow: open)))
+    XCTAssertFalse(store.apply(.init(type: "request", flow: .fixture(id: "unretained"))))
+    XCTAssertEqual(store.unretainedRequestCount, 1)
+    let event = CaptureEvent(type: "webSocketMessage", flowID: "ws", socketMessage: message("m1"))
+    XCTAssertTrue(store.apply(event))
+    XCTAssertFalse(store.apply(event))
+    store.clear()
+    XCTAssertFalse(store.apply(event))
+    XCTAssertFalse(store.apply(.init(type: "update", flow: open)))
   }
   func testFullHARExtensionsAndRedactedHARDoesNotLeakSocketPayloads() throws {
     var flow = CaptureFlow.fixture(id: "ws", statusCode: 101)

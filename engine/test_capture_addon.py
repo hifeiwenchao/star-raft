@@ -601,6 +601,46 @@ class ProxyRulesTests(unittest.TestCase):
 class ResourceAndOutputTests(unittest.TestCase):
     setUp = CaptureTests.setUp
 
+    def test_control_preempts_only_required_slots_and_reports_skipped_breakpoints(self):
+        writer = self.module.EventWriter(sink=io.StringIO(), maximum_events=6, maximum_bytes=65536)
+        self.addCleanup(writer.close)
+        # Hold the writer thread until the full batch has been submitted.
+        with writer.condition:
+            for i in range(6):
+                self.assertTrue(writer.submit(dict(type='update', flow=dict(id=str(i)))))
+            self.assertTrue(writer.submit(dict(type='breakpoint', breakpointID='first')))
+            self.assertEqual(writer.dropped, 2)
+            self.assertTrue(writer.submit(dict(type='breakpoint', breakpointID='second')))
+            self.assertTrue(writer.submit(dict(type='breakpoint', breakpointID='third')))
+            self.assertFalse(writer.submit(dict(type='breakpoint', breakpointID='fourth')))
+            self.assertFalse(writer.submit(dict(type='debugWarning', message='unavailable')))
+            for key in ('first', 'second', 'third'):
+                self.assertTrue(writer.submit(dict(type='breakpointEnd', breakpointID=key, message='done')))
+        self.assertTrue(writer.drain(2))
+        events = [json.loads(line) for line in writer.sink.getvalue().splitlines()]
+        self.assertTrue(any(e['type'] == 'captureWarning' and '断点' in e['message'] for e in events))
+        self.assertEqual([e['breakpointID'] for e in events if e['type'] == 'breakpointEnd'],
+                         ['first', 'second', 'third'])
+        self.assertFalse(writer.pending_ends)
+
+    def test_continuous_overload_cannot_starve_control_delivery(self):
+        class BusySink(io.StringIO):
+            def write(self, line):
+                if json.loads(line)['type'] == 'captureWarning' and self.tell() < 4096:
+                    writer.submit(dict(type='response', value='x' * 2000))
+                return super().write(line)
+
+        writer = self.module.EventWriter(sink=BusySink(), maximum_bytes=8192)
+        self.addCleanup(writer.close)
+        with writer.condition:
+            writer.submit(dict(type='response', value='x' * 2000))
+            self.assertTrue(writer.submit(dict(type='breakpoint', breakpointID='active')))
+            self.assertTrue(writer.submit(dict(type='breakpointEnd', breakpointID='active')))
+        self.assertTrue(writer.drain(2))
+        kinds = [json.loads(line)['type'] for line in writer.sink.getvalue().splitlines()]
+        self.assertLessEqual(kinds.index('breakpoint'), 1)
+        self.assertLessEqual(kinds.index('breakpointEnd'), 3)
+
     def test_identity_uses_one_prefix_and_global_budget_evicts_oldest(self):
         budget = self.module.BodyBudget(1024)
         first = self.module.BodyCollector("", budget=budget)
@@ -672,6 +712,46 @@ class ResourceAndOutputTests(unittest.TestCase):
         writer.close()
         records = [json.loads(line) for line in "".join(sink.lines).splitlines()]
         self.assertTrue(any(row["type"] == "captureWarning" and row["droppedEvents"] > 0 for row in records))
+
+    def test_breakpoint_lifecycle_survives_backlog_without_exceeding_the_queue_budget(self):
+        import threading
+        class Gate(io.StringIO):
+            def __init__(self):
+                super().__init__()
+                self.entered = threading.Event()
+                self.release = threading.Event()
+            def write(self, value):
+                self.entered.set()
+                self.release.wait(3)
+                return super().write(value)
+
+        for limit, budget in [(8, 65536), (64, 16384)]:
+            sink = Gate()
+            writer = self.module.EventWriter(sink=sink, maximum_events=limit, maximum_bytes=budget)
+            try:
+                writer.submit(dict(type='ready'))
+                self.assertTrue(sink.entered.wait(1))
+                for i in range(100):
+                    writer.submit(dict(type='request', flow=dict(id=str(i), body='x' * 50)))
+                writer.submit(dict(type='breakpoint', breakpointID='b', flow=dict(id='pending')))
+                writer.submit(dict(type='breakpointError', breakpointID='b', message='please retry'))
+                for i in range(100):
+                    writer.submit(dict(type='response', flow=dict(id=str(i))))
+                writer.submit(dict(type='breakpointEnd', breakpointID='b', message='done'))
+                for digest in ('old', 'new'):
+                    writer.submit(dict(type='proxySettingsStatus', settingsDigest=digest))
+                self.assertLessEqual(writer.queued_events, limit)
+                self.assertLessEqual(writer.queued_bytes + writer.inflight_bytes, budget)
+                sink.release.set()
+                self.assertTrue(writer.drain(2))
+                events = [json.loads(line) for line in sink.getvalue().splitlines()]
+                self.assertEqual([e['type'] for e in events if e.get('breakpointID') == 'b'],
+                                 ['breakpoint', 'breakpointError', 'breakpointEnd'])
+                self.assertEqual([e['settingsDigest'] for e in events if e['type'] == 'proxySettingsStatus'], ['new'])
+                self.assertTrue(any(e.get('droppedEvents', 0) > 0 for e in events))
+            finally:
+                sink.release.set()
+                writer.close()
 
     def test_shared_budget_stays_bounded_across_many_collectors_and_raw_fallback(self):
         import gc

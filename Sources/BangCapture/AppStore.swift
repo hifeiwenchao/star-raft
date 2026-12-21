@@ -24,7 +24,7 @@ final class AppStore: ObservableObject {
       if publishingMessages {
         if filteredFlows.count == flows.count && search.isEmpty {
           filteredFlows = flows
-        } else if search.lowercased().contains("topic:") || search.lowercased().contains("protocol:") {
+        } else if protocolFilter == "mqtt" || search.lowercased().contains("topic:") || search.lowercased().contains("protocol:") {
           updateFilter()
         } else {
           filteredFlows = filteredFlows.compactMap { flowStore.flow(id: $0.id) }
@@ -141,7 +141,7 @@ final class AppStore: ObservableObject {
   }
   var usage: String {
     let live = flows.lazy.filter { $0.webSocket?.state == "open" }.count
-    return "请求 \(flows.count)/\(limits.rows) · 正文 \(flowStore.retainedBodyBytes >> 20)/\(limits.body) MiB · WS \(live) · 消息 \(flowStore.retainedSocketBytes >> 20)/\(limits.total) MiB · 淘汰 \(flowStore.evictions) 请求 / \(flowStore.droppedMessages) 消息"
+    return "请求 \(flows.count)/\(limits.rows) · 正文 \(flowStore.retainedBodyBytes >> 20)/\(limits.body) MiB · 长连接 \(live) · 消息 \(flowStore.retainedSocketBytes >> 20)/\(limits.total) MiB · 淘汰 \(flowStore.evictions) 请求 / \(flowStore.droppedMessages) 消息"
   }
   func configure(_ value: Retention) {
     preferences.set([value.rows, value.body, value.count, value.perFlow, value.total], forKey: "captureLimits")
@@ -167,12 +167,15 @@ final class AppStore: ObservableObject {
     scheduleRecoverySnapshot()
   }
   @Published private(set) var recentHandshakeErrors: [String] = []
-  private let engine = CaptureEngine()
+  private let engine: CaptureEngine
   let crashes: CrashReporter
 
   func resendSocketMessage(flowID: String, kind: String, data: Data) throws {
-    guard flows.first(where: { $0.id == flowID })?.webSocket?.state == "open" else {
+    guard let flow = flows.first(where: { $0.id == flowID }), flow.webSocket?.state == "open" else {
       throw NSError(domain: "StarRaft.Socket", code: 1, userInfo: [NSLocalizedDescriptionKey: "连接已关闭"])
+    }
+    guard flow.isWebSocket else {
+      throw NSError(domain: "StarRaft.Socket", code: 2, userInfo: [NSLocalizedDescriptionKey: "原生 MQTT 暂不支持重发消息。"])
     }
     try engine.sendSocketMessage(flowID: flowID, kind: kind, data: data)
   }
@@ -186,7 +189,8 @@ final class AppStore: ObservableObject {
 
   init(preferences: UserDefaults = .standard,
        certificateDirectory: URL = URL.applicationSupportDirectory.appending(path: "StarRaft", directoryHint: .isDirectory),
-       waitForUpdateHandoff: Bool = false) {
+       waitForUpdateHandoff: Bool = false, captureEngine: CaptureEngine? = nil) {
+    engine = captureEngine ?? CaptureEngine()
     self.preferences = preferences
     limits = Retention.load(preferences)
     flowStore = limits.store
@@ -210,15 +214,17 @@ final class AppStore: ObservableObject {
         if !self.pendingBreakpoints.contains(where: { $0.id == breakpoint.id }) {
           self.pendingBreakpoints.append(breakpoint)
         }
-        if !self.paused { self.flowStore.apply(.init(type: "update", flow: breakpoint.flow)) }
-        self.flows = self.flowStore.flows
+        if !self.paused, self.flowStore.apply(.init(type: "update", flow: breakpoint.flow)) {
+          self.sessionRevision &+= 1
+          self.flows = self.flowStore.flows
+        }
         self.showBreakpoints = true
         return
       }
       if event.type == "breakpointEnd" {
         self.pendingBreakpoints.removeAll { $0.id == event.breakpointID }
         if let id = event.breakpointID { self.submittingBreakpoints.remove(id) }
-        if let message = event.message, message.contains("120") || message.contains("断开") || message.contains("closed") { self.notice = message }
+        if let message = event.message, message != "断点已继续" { self.notice = message }
         return
       }
       if event.type == "breakpointError" {
@@ -248,18 +254,17 @@ final class AppStore: ObservableObject {
         return
       }
       if event.type == "captureWarning" {
-        self.captureLossMessage = "抓包事件过载，部分记录未保留，会话可能不完整；网络转发继续进行。" + (event.droppedEvents.map { "本次丢弃 \($0) 个事件。" } ?? "")
+        let skipped = event.message.flatMap { $0.contains("断点") ? $0 : nil } ?? ""
+        self.captureLossMessage = skipped + "抓包事件过载，部分记录未保留，会话可能不完整。网络转发继续进行。" + (event.droppedEvents.map { "本次丢弃 \($0) 个事件。" } ?? "")
         return
       }
       guard event.flow != nil || event.socketMessage != nil else { return }
       if self.paused {
-        // Keep existing connection lifetimes accurate without retaining paused payloads.
-        if let incoming = event.flow, incoming.webSocket?.state == "closed",
-          var old = self.flowStore.flow(id: incoming.id) {
-          old.webSocket = incoming.webSocket
-          self.flowStore.apply(.init(type: "update", flow: old))
+        if self.flowStore.applyPaused(event) {
           self.sessionRevision &+= 1
-          self.flows = self.flowStore.flows
+          self.onlyMessagesPending = false
+          self.dirty = true
+          self.scheduleRefresh()
         }
         return
       }
@@ -278,10 +283,11 @@ final class AppStore: ObservableObject {
         }
         self.currentPackets += packets.count
       }
-      self.flowStore.apply(event)
+      let changed = self.flowStore.apply(event)
       if self.flowStore.evictedOpenSocketCount > 0 || self.flowStore.unretainedRequestCount > 0 {
         self.captureLossMessage = "记录已达保留上限；\(self.flowStore.evictedOpenSocketCount) 个活跃连接被移除，\(self.flowStore.unretainedRequestCount) 条新请求未保留。被移除连接的后续消息无法显示，网络转发继续。"
       }
+      guard changed else { return }
       self.sessionRevision &+= 1
       self.onlyMessagesPending = self.onlyMessagesPending && event.type == "webSocketMessage"
       self.dirty = true
@@ -294,7 +300,7 @@ final class AppStore: ObservableObject {
         self?.submittingBreakpoints = []
         self?.proxySettingsLoadMessage = "引擎已停止；规则将在下次开始抓包时加载。"
         self?.proxySettingsLoadState = .stopped
-        self?.finishOpenSockets(reason: "抓包已停止")
+        self?.finishCapture(reason: .stopped)
         if let self { self.flows = self.flowStore.flows }
         self?.notice = "代理已停止。请关闭手机的手动代理，以恢复正常联网。"
       } else if case .failed(let message) = state {
@@ -302,7 +308,7 @@ final class AppStore: ObservableObject {
         self?.proxySettingsLoadMessage = "引擎未运行：" + message
         self?.pendingBreakpoints = []
         self?.submittingBreakpoints = []
-        self?.finishOpenSockets(reason: "抓包引擎已退出")
+        self?.finishCapture(reason: .failed)
         if let self { self.flows = self.flowStore.flows }
         self?.notice = message
         if self?.localCaptureEnabled == true { self?.restoreLocalProxyAfterFailure() }
@@ -375,11 +381,8 @@ final class AppStore: ObservableObject {
     if hasUnsavedSessionChanges != changed { hasUnsavedSessionChanges = changed }
     if changed { scheduleRecoverySnapshot() }
   }
-  private func finishOpenSockets(reason: String) {
-    if flowStore.flows.contains(where: { $0.webSocket?.state == "open" }) {
-      flowStore.finishOpenSockets(reason: reason)
-      sessionRevision &+= 1
-    }
+  private func finishCapture(reason: CaptureEndReason) {
+    if flowStore.finishCapture(reason: reason) { sessionRevision &+= 1 }
   }
   private func updateFilter() {
     if !collapseDuplicates, search.isEmpty, methodFilter.isEmpty, statusFilter.isEmpty, hostFilter.isEmpty,
@@ -792,7 +795,7 @@ final class AppStore: ObservableObject {
     flowStore = limits.store
     traffic.removeAll()
     restored.forEach { flowStore.apply(.init(type: "request", flow: $0)) }
-    flowStore.finishOpenSockets(reason: "会话快照（非实时连接）")
+    flowStore.finishCapture(reason: .snapshot)
     flows = flowStore.flows
   }
 
@@ -876,6 +879,11 @@ final class AppStore: ObservableObject {
     NSPasteboard.general.setString(value, forType: .string)
   }
 
+  func copyRequest(_ flow: CaptureFlow, option: RequestCopyOption) {
+    do { copy(try option.text(for: flow)) }
+    catch { notice = error.localizedDescription }
+  }
+
   func prepareReplay(_ flow: CaptureFlow) {
     do { requestToEdit = try RequestDraft(flow: flow) }
     catch { notice = "无法编辑此请求：\(error.localizedDescription)" }
@@ -937,13 +945,7 @@ final class AppStore: ObservableObject {
       guard response == .OK, let url = panel.url else { self.isSessionBusy = false; return }
       self.sessionTask = Task { [weak self] in
         let worker = Task.detached(priority: .utility) {
-          let content = try CaptureSessionCodec.data(for: omitBodies ? snapshot.map { original in
-            var flow = original
-            flow.requestBody = nil
-            flow.responseBody = nil
-            flow.socketMessages = nil
-            return flow
-          } : snapshot)
+          let content = try CaptureSessionCodec.data(for: snapshot, omitBodies: omitBodies)
           let data = try password.map { try SessionEnvelope.seal(content, password: $0) } ?? content
           try Task.checkCancellation()
           try data.write(to: url, options: .atomic)

@@ -16,10 +16,10 @@ public struct RequestDraft: Codable, Hashable, Sendable {
 
   public init(flow: CaptureFlow, useMappedURL: Bool = false) throws {
     guard flow.webSocket == nil else { throw DraftError("暂不支持重发 WebSocket 升级连接。") }
+    guard !flow.incompleteRequestBody else { throw DraftError("请求正文不完整或已省略，无法准确重发。请使用完整记录。") }
     self.init(method: flow.method, url: useMappedURL ? flow.effectiveURL : flow.url, headers: flow.requestHeaders)
     if !useMappedURL { headers.removeAll { $0.name.lowercased() == "host" } }
     if let body = flow.requestBody {
-      guard !body.truncated else { throw DraftError("请求正文不完整或已释放，无法准确重发。") }
       if body.byteCount == 0, body.text == nil, body.base64 == nil {
         bodyBase64 = ""
       } else {

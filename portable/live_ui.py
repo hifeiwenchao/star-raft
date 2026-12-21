@@ -4,7 +4,7 @@ import math
 import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
-from portable.filters import field, topic_matches
+from portable.filters import field, packet_topics, topic_matches
 
 
 def replace_text(widget, value):
@@ -14,13 +14,13 @@ def replace_text(widget, value):
     widget._shown = value
     widget.configure(state="normal")
     widget.delete("1.0", "end")
-    widget.insert("1.0", value)
+    widget.insert("1.0", value.replace('\x00', r'\u0000'))
     widget.configure(state="disabled")
 
 
 def preview(value):
     limit = 65536
-    return value if len(value) <= limit else value[:limit] + "\n…（预览已截断）"
+    return value[:limit].replace('\x00', r'\u0000') + ("\n…（预览已截断）" if len(value) > limit else "")
 
 
 def show_side(flow, side):
@@ -270,15 +270,16 @@ class LiveTools:
                     if not packets and msg.get('text'):
                         packets = [dict(packetType='WS', topic='WebSocket', payloadText=msg['text'])]
                     for packet in packets:
-                        name = packet.get('topic') or ','.join(packet.get('topics') or [])
-                        if not name or (pattern and not topic_matches(name, pattern)):
+                        names = [name for name in packet_topics(packet) if not pattern or topic_matches(name, pattern)]
+                        if not names:
                             continue
                         payload = packet.get('payloadText') or ''
                         business = (field(payload, group_path) or '') if group_path else ''
                         value = (field(payload, value_path) or '') if value_path else payload[:256]
-                        records.append([key, str(msg.get('timestamp')), name, packet['packetType'], business, value])
-                        state = groups.setdefault((key, name, business, packet['packetType']), [0, 0, '', ''])
-                        state[:] = [state[0]+1, state[1]+len(payload.encode()), state[3], value[:512]]
+                        for name in names:
+                            records.append([key, str(msg.get('timestamp')), name, packet['packetType'], business, value])
+                            state = groups.setdefault((key, name, business, packet['packetType']), [0, 0, '', ''])
+                            state[:] = [state[0]+1, state[1]+len(payload.encode()), state[3], value[:512]]
             lines = ['连接 / Topic / 业务 ID / 报文\t次数\t文本字节\t上次 → 最新']
             for key, (count, size, prev, latest) in groups.items():
                 try:

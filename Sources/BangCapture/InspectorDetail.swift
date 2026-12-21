@@ -19,7 +19,7 @@ struct FlowDetail: View {
         if !detached {
           Button("独立窗口") { openWindow(id: "request", value: flow.id) }
         }
-        if flow.method != "MQTT" && (flow.webSocket != nil || flow.socketDiagnostics != nil) {
+        if !flow.isNativeMQTT && (flow.webSocket != nil || flow.socketDiagnostics != nil) {
           Button("连接诊断") { showDiagnostics = true }
             .popover(isPresented: $showDiagnostics) { SocketDiagnosticsView(flow: flow) }
         }
@@ -35,7 +35,7 @@ struct FlowDetail: View {
         if let hits = flow.ruleHits, !hits.isEmpty {
           Text(hits.joined(separator: " · ")).foregroundStyle(.orange).lineLimit(1)
         }
-        Label(durationText, systemImage: "timer").help("从请求开始到响应结束的耗时")
+        Label(flow.durationText, systemImage: "timer").help("从请求开始到响应结束或连接关闭的耗时")
         Label(bodySize(flow.observedResponseBytes), systemImage: "arrow.down")
           .help("响应正文大小")
       }.font(.system(size: 11)).padding(.horizontal, 10).padding(.vertical, 7)
@@ -63,26 +63,26 @@ struct FlowDetail: View {
   private var statusText: String {
     if flow.error != nil { return "请求失败" }
     if let code = flow.statusCode, code >= 400 { return [String(code), flow.reason].compactMap { $0 }.joined(separator: " ") }
-    if let socket = flow.webSocket { return socket.state == "open" ? "WebSocket 已连接" : "WebSocket 已关闭" }
+    if RequestVisualState(flow: flow) == .interrupted { return flow.captureEndReason?.description ?? "记录中断" }
+    if let socket = flow.webSocket { return flow.socketProtocolName + (socket.state == "open" ? " 已连接" : " 已关闭") }
     if let code = flow.statusCode { return "\(code) \(flow.reason ?? "")" }
-    return flow.endedAt == nil ? "等待响应" : "已完成"
+    return flow.observedEnd == nil ? "等待响应" : "已完成"
   }
   private var statusSymbol: String {
     switch RequestVisualState(flow: flow) {
     case .failed: return "exclamationmark.triangle.fill"
+    case .interrupted: return "stop.circle"
     case .receiving: return flow.webSocket?.state == "open" ? "network" : "clock"
     case .complete: return "checkmark.circle.fill"
     }
   }
   private var statusColor: Color {
-    if flow.error != nil || (flow.statusCode ?? 0) >= 400 { return .red }
-    if flow.endedAt == nil { return .secondary }
-    return .green
-  }
-  private var durationText: String {
-    guard let end = flow.endedAt else { return "接收中" }
-    let value = max(0, end - flow.startedAt) * 1000
-    return value.isFinite ? String(format: "%.1f ms", value) : "—"
+    switch RequestVisualState(flow: flow) {
+    case .failed: return .red
+    case .receiving: return .secondary
+    case .complete: return .green
+    case .interrupted: return .orange
+    }
   }
 
   private func inspectorTab(_ title: String, value: Int) -> some View {
@@ -113,6 +113,7 @@ private struct InspectorOverview: View {
         field("原始 URL", flow.url)
         if flow.effectiveURL != flow.url { field("转发至", flow.effectiveURL) }
         if let error = flow.error { field("错误", error, color: .red) }
+        if let reason = flow.captureEndReason { field("录制状态", reason.description, color: .orange) }
         Divider()
         DisclosureGroup("连接信息", isExpanded: $connectionExpanded) {
           if connectionExpanded {
@@ -129,7 +130,7 @@ private struct InspectorOverview: View {
         DisclosureGroup("详细计时", isExpanded: $timingExpanded) {
           if timingExpanded {
             field("请求开始", date(flow.startedAt))
-            field("响应结束", flow.endedAt.map(date) ?? "—")
+            field(flow.webSocket == nil ? "响应结束" : "连接关闭", flow.observedEnd.map(date) ?? "—")
           }
         }
         DisclosureGroup("传输大小", isExpanded: $sizeExpanded) {

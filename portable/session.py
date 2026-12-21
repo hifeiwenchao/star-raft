@@ -8,7 +8,8 @@ import tempfile
 import time
 from datetime import datetime
 from Crypto.Cipher import AES
-from portable.capture_model import CaptureModel, memory_size
+from portable.capture_model import (CaptureModel, END_LABELS, MAX_CONNECTION_BYTES,
+                                    finished_flow, memory_size, retained_message_bytes)
 
 MAGIC = b'StarRaft-AES1\n'
 LIMIT = 128 << 20
@@ -58,9 +59,16 @@ def write(path, data):
 
 def encode(model, password=None):
     rows = []
+    total = 0
     for fid, flow in model.flows.items():
         row = dict(flow)
         row['socketMessages'] = [msg for msg, _ in model.messages.get(fid, ())]
+        retained = sum(retained_message_bytes(msg) for msg in row['socketMessages'])
+        if retained > MAX_CONNECTION_BYTES:
+            raise ValueError(f'连接 {fid} 的消息超过 16 MiB。请先导出该连接的消息，清空消息后再保存会话。')
+        total += retained
+        if total > LIMIT:
+            raise ValueError('会话消息总量超过 128 MiB。')
         row['socketDroppedMessages'] = model.drops.get(fid, 0)
         mark = dict(row.get('annotation') or {})
         mark.update(isFavorite=fid in model.favorites, note=mark.get('note', ''))
@@ -78,27 +86,35 @@ def check(condition):
         raise ValueError('会话格式无效或超出容量限制。')
 
 
-def strings(record, names):
+def strings(record, names, *, allow_nul=False):
     check(isinstance(record, dict))
     for name in names.split():
         value = record.get(name)
         if value is not None:
-            check(isinstance(value, str) and '\x00' not in value)
+            check(isinstance(value, str) and (allow_nul or '\x00' not in value))
             value.encode('utf-8')
 
 
 def validate_message(msg):
-    strings(msg, 'id text base64 kind')
+    strings(msg, 'id base64 kind')
+    strings(msg, 'text', allow_nul=True)
+    if msg.get('annotation') is not None:
+        strings(msg['annotation'], 'note', allow_nul=True)
     check(msg.get('id') and msg['kind'] in ('text', 'binary') and type(msg['fromClient']) is bool)
     datetime.fromtimestamp(msg['timestamp'])
     packets = msg.get('mqtt') or []
     check(isinstance(packets, list) and len(packets) <= 128)
     for packet in packets:
-        strings(packet, 'packetType topic payloadText payloadBase64 error')
+        strings(packet, 'packetType topic payloadBase64 error')
+        strings(packet, 'payloadText', allow_nul=True)
         check(packet.get('packetType'))
+        topics = packet.get('topics')
+        if topics is not None:
+            check(isinstance(topics, list) and len(topics) <= 128)
+            check(all(isinstance(topic, str) and '\x00' not in topic for topic in topics))
 
 
-def decode(data, password=None):
+def decode(data, password=None, *, limits=None):
     if data.startswith(MAGIC):
         data = unseal(data, password)
     check(len(data) <= LIMIT)
@@ -106,13 +122,16 @@ def decode(data, password=None):
     check(isinstance(document, dict) and document.get('version') == 1 and math.isfinite(document['savedAt']))
     flows = document['flows']
     check(isinstance(flows, list) and len(flows) <= 20000)
-    model = CaptureModel(max_flows=20000, budget=256 << 20, max_messages=10000, per_flow=32 << 20)
+    # Restore whole snapshots, including older files above the current live limits.
+    # The independent memory ceiling still applies and imports never silently trim.
+    model = CaptureModel(max_flows=20000, budget=256 << 20, max_messages=10000, per_flow=LIMIT)
     for row in flows:
         strings(row, 'id url mappedURL method scheme host path httpVersion error reason')
         fid = row['id']
         check(fid and fid not in model.flows and row['url'] and row['method'] and 1 <= row['port'] <= 65535)
         check(math.isfinite(row['startedAt']) and (row.get('endedAt') is None or math.isfinite(row['endedAt'])))
         check(row.get('statusCode') is None or type(row['statusCode']) is int)
+        check(row.get('captureEndReason') is None or row['captureEndReason'] in END_LABELS)
         for side in ('request', 'response'):
             for h in row[side+'Headers']:
                 strings(h, 'name value')
@@ -126,8 +145,7 @@ def decode(data, password=None):
         if ws is not None:
             strings(ws, 'state subprotocol')
             check(ws['state'] in ('open', 'closed'))
-            if ws['state'] == 'open':
-                ws.update(state='closed', closeReason='已保存的会话')
+        row = finished_flow(row, 'snapshot') or row
         messages = row.pop('socketMessages', None) or []
         check(isinstance(messages, list) and len(messages) <= 10000)
         model.apply(dict(type='request', flow=row), memory_size(row))
@@ -139,9 +157,15 @@ def decode(data, password=None):
             check(msg['id'] not in seen)
             seen.add(msg['id'])
             model.apply(dict(type='webSocketMessage', flowID=fid, socketMessage=msg), memory_size(msg))
-        check(not model.evictions and not model.dropped)
+        if model.evictions or model.dropped:
+            raise ValueError(f'读取记录 {fid} 时超出会话容量或 256 MiB 内存限制，请拆分会话后重试。')
         previous = row.get('socketDroppedMessages') or 0
         check(type(previous) is int and previous >= 0)
         model.drops[fid] = previous
     model.dropped = sum(model.drops.values())
+    limits = limits or CaptureModel()
+    model.max_flows = max(limits.max_flows, len(model.flows))
+    model.budget = max(limits.budget, math.ceil(model.bytes / (1 << 20)) << 20)
+    model.max_messages = limits.max_messages
+    model.per_flow = min(limits.per_flow, MAX_CONNECTION_BYTES)
     return model

@@ -320,6 +320,7 @@ private struct MessageInspector: View {
   private var completenessMessage: String? {
     guard let bodyValue else { return nil }
     switch bodyValue.truncationReason {
+    case "omitted": return "此会话副本已省略正文，请使用完整会话查看或重发。"
     case "engine-body-budget": return "引擎正文预算已达上限，已释放此请求较早的正文；转发不受影响。"
     case "retained-body-budget": return "已释放较早请求的正文；原始大小仍保留。"
     case "streamInProgress": return "正文仍在接收，当前仅显示已收到的部分。"

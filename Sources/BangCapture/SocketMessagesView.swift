@@ -71,21 +71,21 @@ struct SocketMessagesView: View {
   private var closeDescription: String {
     var label = "连接关闭"
     if let code = flow.webSocket?.closeCode { label = "关闭代码 \(code)" }
-    if let reason = flow.webSocket?.closeReason { label += " · " + InspectorPreview.text(reason) }
+    if let reason = flow.webSocket?.closeReason ?? flow.captureEndReason?.description { label += " · " + InspectorPreview.text(reason) }
     return label
   }
   @ViewBuilder private var connectionHeader: some View {
       let connected: Bool = flow.webSocket?.state == "open"
       let color: Color = connected ? Color.green : Color.secondary
       HStack(spacing: 8) {
-        Label(connected ? "连接中" : "连接已关闭", systemImage: connected ? "circle.fill" : "stop.circle")
+        Label(flow.socketProtocolName + (connected ? " 已连接" : " 已关闭"), systemImage: connected ? "circle.fill" : "stop.circle")
           .foregroundStyle(color)
-        if let protocolName = flow.webSocket?.subprotocol, !protocolName.isEmpty {
+        if flow.isWebSocket, let protocolName = flow.webSocket?.subprotocol, !protocolName.isEmpty {
           Text(protocolName).font(.system(size: 11, design: .monospaced))
         }
         Spacer()
         if let traffic = store.traffic[flow.id] { TrafficLabel(traffic: traffic) }
-        if messages.contains(where: { $0.mqtt?.isEmpty == false }) {
+        if flow.isMQTT {
           Button("MQTT 工作台…") { textWorkbench = false; workbench = true }
         } else {
           Button("追踪 JSON 字段…") { textWorkbench = true; workbench = true }
@@ -93,7 +93,7 @@ struct SocketMessagesView: View {
         }
         Text("保留 \(messages.count) 条消息").foregroundStyle(.secondary)
       }.font(.system(size: 11)).padding(.horizontal, 10).padding(.vertical, 7).background(.bar)
-      if flow.webSocket?.closeCode != nil || flow.webSocket?.closeReason != nil {
+      if flow.webSocket?.closeCode != nil || flow.webSocket?.closeReason != nil || flow.captureEndReason != nil {
         Text(verbatim: closeDescription)
           .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.vertical, 4)
           .frame(maxWidth: .infinity, alignment: .leading)
@@ -140,7 +140,7 @@ struct SocketMessagesView: View {
         .disabled(store.isSessionBusy || (messages.isEmpty && (flow.socketMessages ?? []).isEmpty && (flow.socketDroppedMessages ?? 0) == 0))
         .help("清空当前连接的全部消息，包括筛选隐藏的消息")
         Button("编辑并重发…") { resend = selected }
-          .disabled(flow.method == "MQTT" || store.state != .running || flow.webSocket?.state != "open" ||
+          .disabled(!flow.isWebSocket || store.state != .running || flow.webSocket?.state != "open" ||
             selected?.fromClient != true || selected?.truncated != false)
         Button("导出消息 JSON…") { store.exportSocketMessages(flow, messages: filteredMessages) }
           .disabled(filtering || preparedKey != filterKey || filteredMessages.isEmpty || store.isExportingSocketMessages)
@@ -158,7 +158,7 @@ struct SocketMessagesView: View {
           .overlay {
             if rows.isEmpty {
               Text(filtering ? "正在搜索…" : messages.isEmpty
-                ? (flow.webSocket?.state == "open" ? "等待双向 WebSocket 消息…" : "此连接未保留消息") : "没有匹配的消息")
+                ? (flow.webSocket?.state == "open" ? "等待双向 \(flow.socketProtocolName) 消息…" : "此连接未保留消息") : "没有匹配的消息")
                 .font(.callout).foregroundStyle(.secondary).allowsHitTesting(false)
             }
           }

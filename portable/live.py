@@ -5,7 +5,7 @@ import queue
 import threading
 import time
 import uuid
-from portable.filters import topic_matches
+from portable.filters import packet_matches
 
 
 class Journal:
@@ -42,8 +42,7 @@ class Journal:
     def add(self, key, message):
         if not self.worker or self.error:
             return
-        if self.pattern and not any(topic_matches(topic, self.pattern) for p in message.get('mqtt') or []
-                                    for topic in [p.get('topic'), *(p.get('topics') or [])] if topic is not None):
+        if self.pattern and not any(packet_matches(p, self.pattern) for p in message.get('mqtt') or ()):
             return
         try:
             self.pending.put_nowait(dict(flowID=key, message=message))

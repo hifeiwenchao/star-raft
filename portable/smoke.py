@@ -10,6 +10,64 @@ import time
 from portable.runtime import CaptureRuntime
 
 
+def verify_capture_ui(app):
+    """Exercise the packaged Tk widgets with synthetic events and no live proxy."""
+    app.clear()
+    flow = dict(id='socket', url='mqtt://example.test/', scheme='mqtt', method='MQTT',
+                webSocket=dict(state='open', subprotocol='mqtt'))
+    app.inbox.put(dict(type='request', flow=flow))
+    app.inbox.put(dict(type='webSocketMessage', flowID='socket', socketMessage=dict(
+        id='text', timestamp=1234, kind='text', text='a\0b')))
+    app.poll()
+    app.tree.selection_set(app.nodes['socket'])
+    app.choose()
+    app.socket_list.selection_set('text')
+    app.show_message()
+    if r'a\u0000b' not in app.message_text.get('1.0', 'end') or app.message_items['text']['text'] != 'a\0b':
+        raise RuntimeError('消息预览未正确转义空字符')
+    app.clear_messages()
+
+    def subscription():
+        app.inbox.put(dict(type='webSocketMessage', flowID='socket', socketMessage=dict(
+            id='sub', timestamp=1234, mqtt=[dict(packetType='SUBSCRIBE', topics=['other', 'dev/1'])])))
+        app.poll()
+
+    app.topic.set('dev/#')
+    for collapse in (False, True):
+        app.collapse.set(collapse)
+        app.search.set('topic:dev/#')
+        subscription()
+        app.tree.selection_set(app.nodes['socket'])
+        app.choose()
+        if 'sub' not in app.message_items:
+            raise RuntimeError('消息页未匹配订阅列表中的 Topic')
+        app.clear_messages()
+        if app.nodes or '匹配 0' not in app.indicator.get():
+            raise RuntimeError('清空消息后仍显示旧的 Topic 匹配')
+        subscription()
+        app.tree.selection_set(app.nodes['socket'])
+        app.choose()
+        # Clear between a negative query edit and its pending debounced rebuild.
+        app.search.set('-topic:dev/#')
+        app.clear_messages()
+        if 'socket' not in app.nodes or '匹配 1' not in app.indicator.get():
+            raise RuntimeError('清空消息后反向 Topic 筛选未刷新')
+
+    app.search.set('is:error')
+    app.inbox.put(dict(type='request', flow=dict(id='pending', method='GET', url='https://example.test/')))
+    app.poll()
+    app.freeze.set(True)
+    app.inbox.put(dict(type='response', flow=dict(id='pending', endedAt=2, statusCode=503,
+                                                 responseBody=dict(text='hidden'))))
+    app.freeze.set(False)
+    app.inbox.put(dict(type='runtimeState', state='stopped'))
+    app.poll()
+    if set(app.nodes) != {'pending'} or 'responseBody' in app.model.flows['pending']:
+        raise RuntimeError('暂停期间结束的请求未正确保留最少状态')
+    if app.model.flows['socket']['webSocket']['state'] != 'closed':
+        raise RuntimeError('抓包停止后仍有活跃连接')
+
+
 def run():
     payload = "星舟 capture smoke".encode()
 

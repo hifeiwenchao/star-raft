@@ -100,14 +100,22 @@ class MQTTDecoder:
                     break
                 size, header = parsed
                 total = header + size
+                # A partial next packet belongs to the feed in which it completes.
+                if len(buffer) < total <= self.maximum:
+                    break
+                if len(result) >= 64:
+                    direction = "客户端 → 服务端" if from_client else "服务端 → 客户端"
+                    result.append({"packetType": "LIMIT",
+                                   "error": f"单次收到的 MQTT 报文超过 64 个，已暂停 {direction} 方向的解析。原始消息仍会抓取。"})
+                    buffer.clear()
+                    self.disabled.add(from_client)
+                    return result
                 if total > self.maximum:
                     result.append({"packetType": self.NAMES.get(buffer[0] >> 4, "INVALID"),
                                    "error": f"MQTT packet exceeds {self.maximum} byte inspection limit"})
                     consumed = min(total, len(buffer))
                     del buffer[:consumed]
                     self.skip[from_client] = total - consumed
-                    break
-                if len(buffer) < total:
                     break
                 first = buffer[0]
                 body = bytes(buffer[header:total])
@@ -116,12 +124,6 @@ class MQTTDecoder:
                     result.append(self.packet(first, body))
                 except (ValueError, IndexError) as error:
                     result.append({"packetType": self.NAMES.get(first >> 4, "INVALID"), "error": str(error)})
-                if len(result) >= 64:
-                    result.append({"packetType": "LIMIT", "error": "MQTT inspection paused after 64 packets in one WS message"})
-                    buffer.clear()
-                    # Cannot safely resume mid-packet. Stop parsing this direction rather than mislabel bytes.
-                    self.disabled.add(from_client)
-                    return result
             if room == 0:
                 buffer.clear()
                 result.append({"packetType": "INVALID", "error": "MQTT buffer limit reached"})
@@ -182,7 +184,7 @@ class MQTTDecoder:
                     if position == len(data):
                         raise ValueError("Missing MQTT subscription options")
                     position += 1
-                if len(topics) >= 128:
+                if len(topics) >= 128 and position < len(data):
                     result["error"] = "MQTT topic list preview limited to 128"
                     break
             result["topics"] = topics
@@ -248,6 +250,10 @@ def _event_cost(value):
 
 class EventWriter:
     """Nonblocking producers; one bounded queue and one daemon own JSON/stdout."""
+    CONTROL = {"ready", "breakpoint", "breakpointError", "breakpointEnd", "proxySettingsStatus"}
+    END_BYTES = 2048  # An ID plus a bounded, engine-generated completion message.
+    LINE_LIMIT = 16 * 1024 * 1024
+
     def __init__(self, sink=None, maximum_events=256, maximum_bytes=32 * 1024 * 1024):
         self.sink = sink
         self.maximum_events = maximum_events
@@ -256,7 +262,9 @@ class EventWriter:
         self.queued_bytes = 0
         self.inflight_bytes = 0
         self.inflight = False
+        self.pending_ends = set()
         self.dropped = 0
+        self.skipped_breakpoints = 0
         self.closed = False
         self.condition = threading.Condition()
         self.thread = None
@@ -266,71 +274,116 @@ class EventWriter:
         with self.condition:
             return len(self.queue)
 
+    def _make_room(self, kind, slots, available):
+        """Keep FIFO order. Preempt only the events needed for this admission."""
+        if slots <= 0 or available < 0:
+            return False
+        if len(self.queue) < slots and self.queued_bytes <= available:
+            return True
+        if kind == "update":
+            return False
+        removed = set()
+        released = 0
+        for updates_only in (True, False):
+            if not updates_only and kind not in self.CONTROL:
+                break
+            for index, (old, size) in enumerate(self.queue):
+                if old["type"] in self.CONTROL or (old["type"] == "update") != updates_only:
+                    continue
+                removed.add(index)
+                released += size
+                if len(self.queue) - len(removed) < slots and self.queued_bytes - released <= available:
+                    self.queue = deque(item for i, item in enumerate(self.queue) if i not in removed)
+                    self.queued_bytes -= released
+                    self.dropped += len(removed)
+                    return True
+        return False
+
     def submit(self, event):
         cost = _event_cost(event)
+        kind = event["type"]
+        breakpoint_id = event.get("breakpointID")
         flow_id = event.get("flow", {}).get("id")
+        # Only unusually large breakpoint snapshots need the exact wire size up front.
+        oversize = (kind == "breakpoint" and self.LINE_LIMIT < cost <= self.maximum_bytes
+                    and len(self._line(event).encode("utf-8")) > self.LINE_LIMIT)
         with self.condition:
             if self.closed:
-                return
+                return False
             if self.thread is None:
                 if self.sink is None:
                     self.sink = sys.stdout
                 self.thread = threading.Thread(target=self._run, name="star-raft.events", daemon=True)
                 self.thread.start()
             # Superseded intermediate snapshots need not occupy the queue.
-            if flow_id:
+            if flow_id or kind == "proxySettingsStatus":
                 kept = deque()
                 for old, size in self.queue:
-                    if old["type"] == "update" and old.get("flow", {}).get("id") == flow_id:
+                    if ((flow_id and old["type"] == "update" and old.get("flow", {}).get("id") == flow_id) or
+                            kind == old["type"] == "proxySettingsStatus"):
                         self.queued_bytes -= size
                     else:
                         kept.append((old, size))
                 self.queue = kept
-            def fits():
-                return len(self.queue) < self.maximum_events and self.queued_bytes + self.inflight_bytes + cost <= self.maximum_bytes
-            if event["type"] != "update" and not fits():
-                kept = deque()
-                for old, size in self.queue:
-                    if old["type"] == "update":
-                        self.queued_bytes -= size
-                        self.dropped += 1
-                    else:
-                        kept.append((old, size))
-                self.queue = kept
-            if not fits():
+            # Once a breakpoint can be shown, its end must always fit, even if
+            # the output pipe stalls while the user is editing the request.
+            if kind == "breakpointEnd":
+                self.pending_ends.discard(breakpoint_id)
+            reserved = len(self.pending_ends) + int(kind == "breakpoint")
+            slots = self.maximum_events - reserved
+            available = self.maximum_bytes - reserved * self.END_BYTES - self.inflight_bytes - cost
+
+            accepted = not oversize and self._make_room(kind, slots, available)
+            if not accepted:
                 self.dropped += 1
+                if kind == "breakpoint":
+                    self.skipped_breakpoints += 1
             else:
+                if kind == "breakpoint":
+                    self.pending_ends.add(breakpoint_id)
                 self.queue.append((event, cost))
                 self.queued_bytes += cost
             self.condition.notify_all()
+            return accepted
+
+    @staticmethod
+    def _line(event):
+        return json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n"
 
     def _write(self, event):
-        line = json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n"
-        if len(line.encode("utf-8")) > 16 * 1024 * 1024:
+        line = self._line(event)
+        if len(line.encode("utf-8")) > self.LINE_LIMIT:
             line = json.dumps({"type":"captureWarning", "message":"Event exceeded 16 MiB protocol limit", "droppedEvents":1}) + "\n"
         self.sink.write(line)
         self.sink.flush()
 
     def _run(self):
+        warned = False
         while True:
             with self.condition:
                 self.condition.wait_for(lambda: self.queue or self.dropped or self.closed)
                 if not self.queue and not self.dropped and self.closed:
                     return
-                # Ready must precede diagnostic records, even after producer overload.
-                if self.dropped and (not self.queue or self.queue[0][0]["type"] != "ready"):
-                    event = {"type":"captureWarning", "message":"Capture output overloaded; events were discarded", "droppedEvents":self.dropped}
+                # A busy producer must not starve the queue with consecutive warnings.
+                if self.dropped and (not self.queue or (not warned and self.queue[0][0]["type"] != "ready")):
+                    message = (f"有 {self.skipped_breakpoints} 个断点通知无法送达，已自动继续。"
+                               if self.skipped_breakpoints else "Capture output overloaded; events were discarded")
+                    event = {"type": "captureWarning", "message": message, "droppedEvents": self.dropped}
+                    self.skipped_breakpoints = 0
                     self.dropped = 0
+                    warned = True
                     size = 0
                 else:
                     event, size = self.queue.popleft()
                     self.queued_bytes -= size
+                    warned = False
                 self.inflight, self.inflight_bytes = True, size
             try:
                 self._write(event)
             except (OSError, ValueError):
                 with self.condition:
                     self.queue.clear()
+                    self.pending_ends.clear()
                     self.queued_bytes = 0
                     self.closed = True
                     self.dropped = 0
@@ -1045,14 +1098,22 @@ class CaptureAddon:
             return
         identifier = str(uuid.uuid4())
         path = self.command_directory / (identifier + ".json")
-        self.pending_breakpoints.add(identifier)
+        previous = flow.metadata.get("capture_paused", False)
         flow.metadata["capture_paused"] = True
         self._capture_buffered(flow, stage)
-        self._emit("breakpoint", flow, breakpointID=identifier, breakpointStage=stage)
+        if self._emit("breakpoint", flow, breakpointID=identifier, breakpointStage=stage) is False:
+            flow.metadata["capture_paused"] = previous
+            self.writer.submit({"type":"debugWarning", "message":"断点通知无法送达，已自动继续。"})
+            return
+        self.pending_breakpoints.add(identifier)
         deadline = time.monotonic() + self.breakpoint_timeout
         message = "断点已继续"
         try:
             while time.monotonic() < deadline:
+                if getattr(self.writer, "closed", False):
+                    flow.metadata["capture_paused"] = previous
+                    message = "引擎输出已断开，断点已自动继续"
+                    break
                 if flow.error:
                     message = "暂停期间连接已关闭"
                     break
@@ -1070,7 +1131,9 @@ class CaptureAddon:
                         self._apply_command(flow, stage, command)
                         break
                     except (OSError, ValueError, KeyError, TypeError) as error:
-                        self.writer.submit({"type":"breakpointError", "breakpointID":identifier, "message":"断点操作被拒绝：" + str(error)})
+                        if self.writer.submit({"type":"breakpointError", "breakpointID":identifier, "message":"断点操作被拒绝：" + str(error)}) is False:
+                            message = "断点通知过载，已自动继续"
+                            break
                     finally:
                         path.unlink(missing_ok=True)
                 await asyncio.sleep(.05)
@@ -1358,6 +1421,12 @@ class CaptureAddon:
                                                        ("capture_paused", "breakpoint")) if flow.metadata.get(key)],
 
             }
+            # Buffered uploads have no collector until the breakpoint or JSON rewrite runs.
+            if (event["flow"]["requestBody"] is None and
+                    (flow.metadata.get("capture_break_request") or flow.metadata.get("rewrite_buffered_request"))):
+                reason = "interruptedBody" if kind in ("error", "response") else "streamInProgress"
+                event["flow"]["requestBody"] = dict(byteCount=0, truncated=True, truncationReason=reason,
+                                                     mimeType=request.headers.get("content-type", ""))
             if "capture_websocket" in flow.metadata or request.headers.get("upgrade", "").lower() == "websocket":
                 client = getattr(flow, "client_conn", None)
                 server = getattr(flow, "server_conn", None)
@@ -1373,7 +1442,7 @@ class CaptureAddon:
             if "capture_websocket" in flow.metadata:
                 event["flow"]["webSocket"] = flow.metadata["capture_websocket"]
                 event["flow"]["endedAt"] = flow.metadata["capture_websocket"].get("endedAt")
-        self.writer.submit(event)
+        return self.writer.submit(event)
 
 
 class BodyCollector:

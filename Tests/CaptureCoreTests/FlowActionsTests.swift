@@ -3,6 +3,61 @@ import XCTest
 @testable import CaptureCore
 
 final class FlowActionsTests: XCTestCase {
+  func testProtocolQueriesAndSelectorsDistinguishTransportFromMQTT() {
+    let http = flow("http")
+    var ws = flow("ws")
+    ws.webSocket = .init(state: "open")
+    var overWS = flow("mqtt-ws")
+    overWS.webSocket = .init(state: "closed", subprotocol: "MQTTv3.1.1")
+    var native = flow("tcp")
+    native.method = "MQTT"
+    native.scheme = "mqtt"
+    native.httpVersion = "TCP"
+    native.webSocket = .init(state: "open", subprotocol: "mqtt")
+    var tls = native
+    tls.id = "tls"
+    tls.scheme = "mqtts"
+    tls.httpVersion = "TLS"
+    tls.webSocket = .init(state: "closed")
+    let rows = [http, ws, overWS, native, tls]
+    for (key, expected) in [("http", ["http"]), ("websocket", ["ws", "mqtt-ws"]),
+                            ("ws", ["ws", "mqtt-ws"]), ("mqtt", ["mqtt-ws", "tcp", "tls"])] {
+      XCTAssertEqual(FlowActions.filter(rows, query: "protocol:" + key, method: "", status: "", host: "").map(\.id), expected)
+      XCTAssertEqual(FlowActions.filter(rows, query: "", method: "", status: "", host: "", protocolFilter: key).map(\.id), expected)
+    }
+    XCTAssertEqual(FlowActions.filter(rows, query: "protocol:mqtt -protocol:ws", method: "", status: "", host: "").map(\.id), ["tcp", "tls"])
+  }
+
+  func testSubscriptionQueriesMatchJournalTopicsAndSystemScope() {
+    for kind in ["SUBSCRIBE", "UNSUBSCRIBE"] {
+      var row = flow()
+      let msg = SocketMessage(id: "m", timestamp: 1, fromClient: true, kind: "binary", byteCount: 5,
+        truncated: false, mqtt: [.init(packetType: kind, topics: ["other", "dev/1", "$SYS/info"])])
+      row.socketMessages = [msg]
+      for pattern in ["dev/#", "dev/+", "$SYS/#", "missing/#"] {
+        let matches = CaptureQuery.predicate("topic:" + pattern)(row)
+        XCTAssertEqual(matches, SocketJournal.Record(flowID: row.id, message: msg).matches(pattern))
+        XCTAssertEqual(matches, pattern != "missing/#")
+        XCTAssertNotEqual(matches, CaptureQuery.predicate("-topic:" + pattern)(row))
+      }
+      row.socketMessages?[0].mqtt = [.init(packetType: kind, topics: ["$SYS/info"]), .init(packetType: "PINGREQ")]
+      XCTAssertFalse(CaptureQuery.predicate("topic:#")(row))
+    }
+  }
+
+  func testStaticMediaTypesIgnoreCaseAndParametersButRejectPartialTokens() {
+    let types = ["image/png", " Image/PNG ", "TEXT/CSS; charset=utf-8", "Application/JavaScript", "font/woff2",
+                 "text/cssx", "application/javascript+json", "application/json"]
+    let rows = types.map { type in
+      var row = flow(type)
+      row.responseBody = .init(text: nil, base64: nil, byteCount: 0, truncated: false, mimeType: type)
+      return row
+    }
+    XCTAssertEqual(rows.filter(CaptureQuery.predicate("is:static")).map(\.id), Array(types.prefix(5)))
+    XCTAssertEqual(rows.filter(CaptureQuery.predicate("-is:static")).map(\.id), Array(types.suffix(3)))
+    XCTAssertTrue(rows.filter(CaptureQuery.predicate("type:image -is:static")).isEmpty)
+  }
+
   func testProtocolFiltersSeparateHTTPAndMQTTFromWebSocket() {
     let http = flow("http")
     var ws = flow("ws")

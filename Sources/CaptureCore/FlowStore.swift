@@ -119,40 +119,63 @@ public final class FlowStore {
     return true
   }
 
-  /// Stops representing a persisted or interrupted connection as live. This does
-  /// not claim a protocol close frame was received, so closeCode remains nil.
-  public func finishOpenSockets(at timestamp: Double = Date().timeIntervalSince1970, reason: String) {
-    for index in flows.indices where flows[index].webSocket?.state == "open" {
-      flows[index].webSocket?.state = "closed"
-      flows[index].webSocket?.endedAt = timestamp
-      flows[index].webSocket?.closeReason = reason
+  /// Neither an offline snapshot nor stopping the engine supplies a protocol end time.
+  @discardableResult
+  public func finishCapture(reason: CaptureEndReason) -> Bool {
+    var changed = false
+    for index in flows.indices where flows[index].awaitingEnd {
+      flows[index].endCapture(reason)
+      changed = true
     }
+    return changed
   }
 
-  public func apply(_ event: CaptureEvent) {
+  /// Do not merge headers, bodies, close text or error details collected during a pause.
+  public func applyPaused(_ event: CaptureEvent) -> Bool {
+    guard ["update", "response", "error"].contains(event.type),
+      let incoming = event.flow, let i = index(of: incoming.id), flows[i].awaitingEnd else { return false }
+    if let socket = incoming.webSocket {
+      guard socket.state == "closed" else { return false }
+      flows[i].webSocket = .init(state: "closed", subprotocol: flows[i].webSocket?.subprotocol,
+        closeCode: socket.closeCode, endedAt: socket.endedAt)
+    } else {
+      guard flows[i].webSocket == nil, event.type != "update" || incoming.endedAt != nil || incoming.error != nil
+      else { return false }
+    }
+    flows[i].statusCode = incoming.statusCode ?? flows[i].statusCode
+    flows[i].endedAt = incoming.endedAt
+    if event.type == "error" || incoming.error != nil { flows[i].error = "暂停录制期间发生网络错误" }
+    flows[i].endCapture(.paused)
+    return true
+  }
+
+  /// Returns whether the persisted session changed. Loss counters are independent.
+  @discardableResult
+  public func apply(_ event: CaptureEvent) -> Bool {
     if event.type == "webSocketMessage" {
       guard let id = event.flowID, let message = event.socketMessage,
         let index = index(of: id),
-        messageIDs[id, default: []].insert(message.id).inserted else { return }
+        messageIDs[id, default: []].insert(message.id).inserted else { return false }
       if flows[index].socketMessages == nil { flows[index].socketMessages = [] }
       flows[index].socketMessages?.append(message)
       let bytes = message.retainedBytes
       retainedSocketBytes += bytes
       socketBytesByFlow[id, default: 0] += bytes
       enforceSocketBudget(at: index)
-      return
+      return true
     }
     guard let incoming = event.flow,
       ["request", "update", "response", "error"].contains(event.type)
-    else { return }
+    else { return false }
     if let index = index(of: incoming.id) {
-      retainedBodyBytes -= bodyBytes(flows[index])
       var merged = incoming
       merged.annotation = flows[index].annotation
       merged.socketMessages = flows[index].socketMessages ?? incoming.socketMessages
       merged.socketDroppedMessages = flows[index].socketDroppedMessages ?? incoming.socketDroppedMessages
       merged.webSocket = incoming.webSocket ?? flows[index].webSocket
       merged.socketDiagnostics = incoming.socketDiagnostics ?? flows[index].socketDiagnostics
+      guard merged != flows[index] else { return false }
+      retainedBodyBytes -= bodyBytes(flows[index])
       let previousSocketBytes = socketBytesByFlow[incoming.id] ?? 0
       let mergedSocketBytes = flows[index].socketMessages != nil
         ? previousSocketBytes : socketBytes(merged)
@@ -190,9 +213,13 @@ public final class FlowStore {
           evictedOpenSocketCount += 1
         }
       }
-      if !flows.isEmpty { enforceSocketBudget(at: flows.count - 1) }
+      guard positions[incoming.id] != nil else { return false }
+      enforceSocketBudget(at: flows.count - 1)
+    } else {
+      return false
     }
     enforceBodyBudget()
+    return true
   }
 
   private func bodyBytes(_ flow: CaptureFlow) -> Int {

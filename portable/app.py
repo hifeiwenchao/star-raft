@@ -17,8 +17,8 @@ from datetime import datetime
 from tkinter import filedialog, messagebox, ttk
 from urllib.parse import urlsplit
 
-from portable.capture_model import CaptureModel, EventInbox
-from portable.filters import field, matches, topic_matches
+from portable.capture_model import CaptureModel, END_LABELS, EventInbox
+from portable.filters import field, matches, native_mqtt, packet_matches, packet_topics
 from portable.mqtt_comparison import compare
 from portable.runtime import CaptureRuntime
 from portable.update_ui import UpdateMenu
@@ -56,6 +56,7 @@ class Desktop(LiveTools):
         self.limits_path = self.runtime.certificate_path.parent.parent / 'limits.json'
         self.model = self.make_model()
         self.freeze = tk.BooleanVar()
+        self.freeze.trace_add('write', lambda *_: self.inbox.set_paused(self.freeze.get()))
         self.recording = tk.BooleanVar()
         self.collapse = tk.BooleanVar()
         self.groups = {}
@@ -152,7 +153,7 @@ class Desktop(LiveTools):
             password = simpledialog.askstring('会话密码', '请输入密码', show='*', parent=self.root) if protected else None
             if protected and password is None:
                 return
-            restored = session.decode(data, password)
+            restored = session.decode(data, password, limits=self.make_model())
         except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError) as error:
             messagebox.showerror('打开失败', str(error), parent=self.root)
             return
@@ -160,7 +161,7 @@ class Desktop(LiveTools):
         self.protected = protected
         self.model = restored
         self.search.set('')
-        self.status.set('已打开会话，清空全部后恢复原容量设置。')
+        self.status.set('已打开会话。新连接使用配置的消息上限，清空全部后恢复原总容量。')
 
     def export_messages(self, as_csv=False):
         if not self.message_items:
@@ -197,7 +198,9 @@ class Desktop(LiveTools):
     def limits(self):
         window = tk.Toplevel(self.root)
         window.title('性能与存储')
-        m = self.model
+        m = self.make_model()
+        if self.model.budget > m.budget or self.model.max_flows > m.max_flows:
+            ttk.Label(window, text='为保留已打开的会话，当前请求数或总容量已临时提高。').pack(padx=16, pady=6)
         fields = []
         for label, n in [('请求上限 100–20000', m.max_flows), ('总容量 MiB 4–256', m.budget >> 20),
                          ('每连接消息 50–10000', m.max_messages), ('每连接 MiB 1–16', m.per_flow >> 20)]:
@@ -358,21 +361,23 @@ class Desktop(LiveTools):
         changed = {}
         any_evicted = False
         for event, size in events:
+            evicted = []
             if event["type"] == "runtimeState":
                 if event["state"] == "failed" and "exitCode" in event:
                     self.crashes.capture(None, code=event["exitCode"])
                 self.configure_state(event["state"])
+                if self.state in ('stopped', 'failed'):
+                    finished, evicted = self.model.finish_capture(self.state)
+                    changed.update(dict.fromkeys(finished, True))
                 self.status.set(event.get("message") or {"running": "抓包中", "starting": "正在启动",
                                 "stopped": "已停止", "failed": "启动失败"}.get(self.state, self.state))
             elif event["type"] in ("captureWarning", "debugWarning", "connectionDiagnostic"):
                 self.status.set((event.get("message") or "")[:180])
+            elif self.freeze.get() or event.get('paused'):
+                key, evicted = self.model.apply_paused(event)
+                if key:
+                    changed[key] = True
             else:
-                if self.freeze.get():
-                    flow = event.get('flow') or {}
-                    if (flow.get('webSocket') or {}).get('state') == 'closed' and flow.get('id') in self.model.flows:
-                        self.model.flows[flow['id']]['webSocket'] = flow['webSocket']
-                        changed[flow['id']] = True
-                    continue
                 if event['type'] == 'webSocketMessage' and isinstance(event.get('socketMessage'), dict):
                     msg, fid = event['socketMessage'], event['flowID']
                     self.journal.add(fid, msg)
@@ -381,15 +386,15 @@ class Desktop(LiveTools):
                 key, evicted = self.model.apply(event, size)
                 if key:
                     changed[key] = changed.get(key, False) or event["type"] != "webSocketMessage"
-                any_evicted |= bool(evicted)
-                for old in evicted:
-                    self.traffic.pop(old, None)
-                    self.remove(old)
-                    if self.active_flow == old:
-                        self.active_flow = None
-                        self.snapshot = None
-                        self.paused.set(False)
-                        self.refresh()
+            any_evicted |= bool(evicted)
+            for old in evicted:
+                self.traffic.pop(old, None)
+                self.remove(old)
+                if self.active_flow == old:
+                    self.active_flow = None
+                    self.snapshot = self.baseline = None
+                    self.paused.set(False)
+                    self.refresh()
         query = self.search.get().lower()
         needs_packets = 'topic:' in query or 'protocol:' in query
         if self.collapse.get() and changed and (needs_packets or any(changed.values()) or any_evicted):
@@ -519,11 +524,15 @@ class Desktop(LiveTools):
     def refresh(self):
         key = self.active_flow
         flow = self.model.flows.get(key, {})
-        fields = (("URL", "url"), ("转发至", "mappedURL"), ("方法", "method"), ("HTTP", "httpVersion"),
+        fields = (("URL", "url"), ("转发至", "mappedURL"), ("方法", "method"), ("协议", "httpVersion"),
                   ("状态码", "statusCode"), ("状态", "reason"), ("错误", "error"))
         overview = "\n\n".join(f"{label}   {preview(str(flow[k]))}" for label, k in fields if flow.get(k))
         if flow.get("webSocket"):
+            transport = flow['scheme'].upper() if native_mqtt(flow) else 'WebSocket'
+            overview += "\n\n连接类型   " + transport
             overview += "\n\n连接状态   " + str(flow["webSocket"].get("state", ""))
+        if flow.get("captureEndReason"):
+            overview += "\n\n录制状态   " + END_LABELS[flow["captureEndReason"]]
         replace_text(self.texts["概览"], overview or "选择左侧请求查看详情")
         replace_text(self.texts["请求"], show_side(flow, "request"))
         replace_text(self.texts["响应"], show_side(flow, "response"))
@@ -536,7 +545,7 @@ class Desktop(LiveTools):
         pattern, publish = self.topic.get(), self.publish.get()
 
         def keep(packet):
-            return (not publish or packet.get('packetType') == 'PUBLISH') and (not pattern or topic_matches(packet.get('topic') or '', pattern))
+            return (not publish or packet.get('packetType') == 'PUBLISH') and (not pattern or packet_matches(packet, pattern))
         current = {msg['id']: msg for msg, _ in messages if not (pattern or publish) or any(keep(p) for p in msg.get('mqtt') or [])}
         for mid in self.message_items.keys() - current.keys():
             self.socket_list.delete(mid)
@@ -544,13 +553,13 @@ class Desktop(LiveTools):
             if mid in self.message_items:
                 continue
             packets = msg.get("mqtt") or []
-            summary = ", ".join(f"{p.get('packetType', '')} {p.get('topic', '')}".strip() for p in packets)
+            summary = ", ".join(f"{p.get('packetType', '')} {', '.join(packet_topics(p))}".strip() for p in packets if keep(p))
             if self.field_path.get():
                 summary = ', '.join((field(p.get('payloadText'), self.field_path.get()) or '—')[:160] for p in packets if keep(p))
             summary = summary or msg.get("text") or f"二进制 · {msg.get('byteCount', 0)} B"
             time = datetime.fromtimestamp(msg["timestamp"]).strftime("%H:%M:%S")
             self.socket_list.insert("", "end", iid=mid, values=("↑ 发送" if msg.get("fromClient") else "↓ 接收",
-                                                                time, summary[:160]))
+                                                                time, preview(summary[:160])))
         self.message_items = current
         self.show_message()
 
@@ -572,6 +581,9 @@ class Desktop(LiveTools):
         self.baseline = None
         self.inbox.clear_messages(self.active_flow)
         self.model.clear_messages(self.active_flow)
+        self.rebuild()
+        if self.active_flow not in self.nodes:
+            self.active_flow = None
         self.refresh()
 
     def message_menu(self, event):
@@ -711,6 +723,7 @@ def main():
     root = tk.Tk()
     app = Desktop(root)
     if sys.argv[1:] == ["--ui-smoke-test"]:
+        from portable.smoke import verify_capture_ui
         try:
             root.update_idletasks()
             if session.unseal(session.seal(b'star-raft', 'smoke-test'), 'smoke-test') != b'star-raft':
@@ -764,6 +777,7 @@ def main():
             app.clear_messages()
             if app.socket_list.get_children() or "smoke" not in app.model.flows:
                 raise RuntimeError("清空消息未保留当前请求")
+            verify_capture_ui(app)
         finally:
             app.close()
         return

@@ -23,6 +23,29 @@ def packet(first, body=b""):
 
 
 class MQTTTests(unittest.TestCase):
+    def test_exact_packet_limit_preserves_next_packet_and_partial_header(self):
+        publish = packet(0x30, b"\0\1tx")
+        following = packet(0x30, b"\0\4nexty")
+        for cut in (0, 1, 4):
+            decoder = addon.MQTTDecoder()
+            frames = decoder.feed(publish * 64 + following[:cut], True)
+            self.assertEqual(len(frames), 64)
+            self.assertEqual(decoder.feed(following[cut:], True)[0]["topic"], "next")
+        decoder = addon.MQTTDecoder()
+        warning = decoder.feed(publish * 65, True)[-1]
+        self.assertEqual(warning["packetType"], "LIMIT")
+        self.assertIn("客户端 → 服务端", warning["error"])
+        self.assertEqual(decoder.feed(following, True), [])
+        self.assertEqual(decoder.feed(following, False)[0]["topic"], "next")
+        self.assertIn("服务端 → 客户端", decoder.feed(publish * 65, False)[-1]["error"])
+
+    def test_subscription_preview_warns_only_for_omitted_topics(self):
+        for count in (127, 128, 129):
+            raw = packet(0x82, b"\0\1" + b"\0\1t\0" * count)
+            result = addon.MQTTDecoder().feed(raw, True)[0]
+            self.assertEqual(len(result["topics"]), min(count, 128))
+            self.assertEqual("error" in result, count > 128)
+
     def test_split_coalesced_direction_and_publish(self):
         decoder = addon.MQTTDecoder()
         publish = packet(0x32, b"\0\5topic\0\7hello")

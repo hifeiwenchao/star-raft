@@ -12,9 +12,7 @@ public final class SocketJournal: @unchecked Sendable {
       self.message = message
     }
     public func matches(_ topic: String) -> Bool {
-      topic.isEmpty || (message.mqtt ?? []).contains { packet in
-        ([packet.topic].compactMap { $0 } + (packet.topics ?? [])).contains { CaptureQuery.matchesTopic($0, filter: topic) }
-      }
+      topic.isEmpty || (message.mqtt ?? []).contains { $0.matchesTopic(topic) }
     }
   }
   public let directory: URL

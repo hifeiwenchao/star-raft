@@ -69,7 +69,7 @@ public enum CaptureQuery {
       return { test($0.statusCode.map(Double.init)) }
     case "duration":
       let test = comparison(value)
-      return { flow in test(flow.endedAt.map { ($0 - flow.startedAt) * 1000 }) }
+      return { flow in test(flow.observedEnd.map { ($0 - flow.startedAt) * 1000 }) }
     case "size":
       let test = comparison(value)
       return { test($0.responseBody.map { Double($0.byteCount) }) }
@@ -83,20 +83,19 @@ public enum CaptureQuery {
     case "topic":
       return { flow in
         flow.socketMessages?.contains { message in
-          message.mqtt?.contains { packet in packet.topic.map { matchesTopic($0, filter: raw) } == true } == true
+          message.mqtt?.contains { $0.matchesTopic(raw) } == true
         } == true
       }
-    case "protocol":
-      if value == "mqtt" {
-        return { $0.webSocket?.subprotocol?.lowercased().hasPrefix("mqtt") == true
-          || $0.socketMessages?.contains { $0.mqtt?.isEmpty == false } == true }
-      }
-      return { $0.webSocket == nil ? value == "http" : ["ws", "websocket"].contains(value) }
+    case "protocol": return { $0.matchesProtocol(value) }
     case "is":
       switch value {
       case "error": return { RequestVisualState(flow: $0) == .failed }
       case "static":
-        return { flow in ["image/", "font/", "text/css", "application/javascript"].contains { flow.responseBody?.mimeType.hasPrefix($0) == true } }
+        return { flow in
+          guard let type = flow.responseBody?.mimeType else { return false }
+          let mime = type.prefix { $0 != ";" }.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+          return mime.hasPrefix("image/") || mime.hasPrefix("font/") || mime == "text/css" || mime == "application/javascript"
+        }
       case "favorite": return { $0.annotation?.isFavorite == true }
       case "mock", "rewrite", "breakpoint": return { $0.ruleHits?.contains(value) == true }
       case "mapped": return { $0.mappedURL != nil }

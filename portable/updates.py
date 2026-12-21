@@ -12,7 +12,8 @@ from urllib.error import HTTPError
 from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
-DEFAULT_SOURCE = 'https://github.com/hifeiwenchao/star-raft/releases/latest/download/latest.json'
+RELEASES = 'https://github.com/hifeiwenchao/star-raft/releases'
+DEFAULT_SOURCE = f'{RELEASES}/latest/download/latest.json'
 DAY = 86400
 MANIFEST_LIMIT = 256 * 1024
 
@@ -136,7 +137,9 @@ def check(source, installed):
                 or not isinstance(notes, list) or not all(isinstance(note, str) for note in notes)):
             raise ValueError
         (date + ''.join(notes)).encode('utf-8')
-        return Release(version, date, notes, filename, size, digest.lower(), urljoin(source, filename))
+        # The latest release may change while the offer is on screen.
+        base = f'{RELEASES}/download/v{version}/' if source == DEFAULT_SOURCE else source
+        return Release(version, date, notes, filename, size, digest.lower(), urljoin(base, filename))
     except (ValueError, KeyError, TypeError, RecursionError):
         raise ValueError('更新说明无效或缺少当前平台的安装包。') from None
 

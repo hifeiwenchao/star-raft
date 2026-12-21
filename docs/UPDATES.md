@@ -2,7 +2,7 @@
 
 星舟首次启动约 5 秒后在后台检查更新。之后按上次检查时间间隔 24 小时再查，自动检查失败不弹窗。手动检查可以查看错误。选择「稍后提醒」后，下次自动检查会再次提示。选择「跳过此版本」只影响该版本的自动提醒。
 
-默认清单地址为 `https://github.com/hifeiwenchao/star-raft/releases/latest/download/latest.json`。macOS 拿到清单后从对应的 `vX.Y.Z` 标签下载，检查与下载之间发布其他版本不会改变本次选择。
+默认清单地址为 `https://github.com/hifeiwenchao/star-raft/releases/latest/download/latest.json`。macOS、Windows 和 Linux 读取清单后都从对应的 `vX.Y.Z` 标签下载。检查与下载之间发布其他版本不会改变本次选择。
 
 ## macOS 一键更新
 
