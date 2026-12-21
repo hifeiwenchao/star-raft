@@ -23,8 +23,11 @@ struct StarRaftApp: App {
           .keyboardShortcut("c", modifiers: [.command, .shift]).disabled(store.selectedFlow == nil)
       }
       CommandGroup(after: .appInfo) {
-        CrashReportingToggle(reporter: store.crashes)
+        Button("隐私与诊断…") { store.showPrivacy = true }
         Button("检查更新…") { UpdateController.shared.check() }
+      }
+      CommandGroup(after: .help) {
+        Button("意见反馈…") { store.showFeedback = true }
       }
       CommandMenu("抓包") {
         Button(store.state == .running ? "停止抓包" : "开始抓包") { store.toggleCapture() }
@@ -82,20 +85,18 @@ private struct RequestWindow: View {
 
 @MainActor
 final class ApplicationDelegate: NSObject, NSApplicationDelegate {
-  private let telemetry = StartupReport(directory: URL.applicationSupportDirectory.appendingPathComponent("StarRaft"))
-  private var reporting: Task<Void, Never>?
+  private var launchTask: Task<Void, Never>?
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     NSApp.setActivationPolicy(.regular)
     NSApp.activate(ignoringOtherApps: true)
-    reporting = Task { [telemetry] in
+    launchTask = Task {
       let ready = await UpdateRelaunch.waitForPreviousInstance()
       guard !Task.isCancelled else { return }
       guard ready else { UpdateRelaunch.requestQuit(); return }
-      AppStore.shared.crashes.launch()
+      AppStore.shared.startReporting()
       AppStore.shared.startCaptureOnLaunch()
       UpdateController.shared.schedule()
-      await telemetry.launch(version: UpdateController.installedVersion)
     }
   }
 
@@ -117,7 +118,7 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
         await updater.installPending { application in try await UpdateRelaunch.open(application) }
       }
       if ready {
-        self.reporting?.cancel()
+        self.launchTask?.cancel()
         updater.cancel()
         store.shutdown()
       } else {
@@ -129,11 +130,34 @@ final class ApplicationDelegate: NSObject, NSApplicationDelegate {
   }
 }
 
-private struct CrashReportingToggle: View {
+struct PrivacyPanel: View {
+  @EnvironmentObject private var store: AppStore
+  @Environment(\.dismiss) private var dismiss
   @ObservedObject var reporter: CrashReporter
+  @State private var failed = false
+
   var body: some View {
-    Toggle("自动发送崩溃与异常报告", isOn: Binding(get: { reporter.enabled }, set: { enabled in
-      do { try reporter.setEnabled(enabled) } catch { NSAlert(error: error).runModal() }
-    }))
+    VStack(alignment: .leading, spacing: 14) {
+      Label("隐私与诊断", systemImage: "hand.raised").font(.title2.bold())
+      Text("两项均可单独选择。随时取消勾选即可停止发送并清除对应的待发记录。")
+      GroupBox {
+        VStack(alignment: .leading, spacing: 7) {
+          Toggle("发送使用统计", isOn: Binding(get: { store.startupReporting }, set: { value in
+            do { try store.setStartupReporting(value) } catch { failed = true }
+          }))
+          Text("从下次启动起，每次发送一次启动事件，用于统计安装数和活跃情况。事件明细保留 30 天，安装和每日活跃记录长期保留。")
+            .foregroundStyle(.secondary)
+          Divider().padding(.vertical, 3)
+          Toggle("自动发送崩溃与异常报告", isOn: Binding(get: { reporter.enabled }, set: { value in
+            do { try reporter.setEnabled(value) } catch { failed = true }
+          }))
+          Text("用于定位故障。报告包括时间、异常类型、预设描述和模块，可能包含信号、退出码和程序栈偏移。本地最多保留 7 天，服务端明细保留 30 天，问题汇总长期保留。")
+            .foregroundStyle(.secondary)
+        }.padding(8)
+      }
+      Text("两项共用星舟的随机安装 ID，另附事件 ID、应用标识、版本和系统类别。不会发送抓包内容、原始日志、账号或文件路径。").font(.callout)
+      if failed { Text("无法更新设置，请检查本机数据目录权限。").foregroundStyle(.red) }
+      HStack { Spacer(); Button("完成") { dismiss() }.keyboardShortcut(.defaultAction) }
+    }.padding(22).frame(width: 490).fixedSize(horizontal: false, vertical: true)
   }
 }

@@ -32,7 +32,9 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update -qq && sudo apt-get install -y xvfb xauth
       - name: Install build tools
-        run: python -m pip install pyinstaller==6.16.0 pycryptodome==3.23.0
+        run: python -m pip install pyinstaller==6.16.0 pycryptodome==3.23.0 Pillow==13.0.0
+      - name: Test telemetry and offline feedback
+        run: python -m unittest engine.test_telemetry engine.test_crash engine.test_feedback
       - name: Build and exercise packaged desktop and proxy
         run: python scripts/build-portable.py
       - uses: actions/upload-artifact@v6
@@ -63,7 +65,7 @@ jobs:
           activate-environment: star-raft
           python-version: '3.12'
       - name: Install build and test dependencies
-        run: conda run -n star-raft python -m pip install mitmproxy==12.3.1 pycryptodome==3.23.0 pyinstaller==6.16.0
+        run: conda run -n star-raft python -m pip install mitmproxy==12.3.1 pycryptodome==3.23.0 pyinstaller==6.16.0 Pillow==13.0.0
       - name: Test Swift desktop
         shell: bash
         run: |

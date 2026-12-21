@@ -18,6 +18,25 @@ final class StartupReportTests: XCTestCase {
     XCTAssertEqual(ids.count, 1)
   }
 
+  func testNewInstallAndLegacyFlagsAreNotConsent() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let report = StartupReport(directory: root)
+    let folder = root.appendingPathComponent("telemetry")
+    for flag in [nil, "no", "yes"] as [String?] {
+      if let flag {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data(flag.utf8).write(to: folder.appendingPathComponent("enabled"))
+      }
+      let sent = await report.report(version: "1.0.0", send: { _ in
+        XCTFail("未授权时不应发起网络请求")
+        return (200, nil, Data(#"{"code":0}"#.utf8))
+      }, sleep: { _ in XCTFail() })
+      XCTAssertFalse(sent)
+      XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("installation-v2").path))
+    }
+  }
+
   func testLegacyInstallation() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
@@ -26,6 +45,7 @@ final class StartupReportTests: XCTestCase {
     let folder = root.appendingPathComponent("telemetry")
     try FileManager.default.moveItem(at: folder.appendingPathComponent("installation-v2"), to: folder.appendingPathComponent("installation"))
     try Data("no".utf8).write(to: folder.appendingPathComponent("enabled"))
+    try report.setEnabled(true)
     let accepted = await report.report(version: "1.0.0", send: { request in
       let fields = try JSONDecoder().decode([String: String].self, from: XCTUnwrap(request.httpBody))
       XCTAssertEqual(fields["installation_id"], id)
@@ -36,6 +56,7 @@ final class StartupReportTests: XCTestCase {
 
   func testIdentityAndRetry() async throws {
     let report = makeReport()
+    try report.setEnabled(true)
     var requests = [URLRequest]()
     var delays = [Double]()
     func run() async -> Bool {
@@ -52,8 +73,11 @@ final class StartupReportTests: XCTestCase {
     XCTAssertEqual(delays.map(Int.init), [60, 30])
     XCTAssertEqual(Set(requests.compactMap(\.httpBody)).count, 1)
     let first = try XCTUnwrap(requests.first)
-    XCTAssertEqual(first.url?.absoluteString, "https://www.feiwenchao.com/api/telemetry/v1/report")
+    XCTAssertEqual(first.url?.absoluteString, "https://api.feiwenchao.com/api/telemetry/v1/report")
     XCTAssertEqual(first.httpMethod, "POST")
+    XCTAssertEqual(first.value(forHTTPHeaderField: "Content-Type"), "application/json")
+    XCTAssertEqual(first.timeoutInterval, 2)
+    XCTAssertLessThanOrEqual(try XCTUnwrap(first.httpBody).count, 4096)
     func fields(_ request: URLRequest) throws -> [String: String] {
       try JSONDecoder().decode([String: String].self, from: XCTUnwrap(request.httpBody))
     }
@@ -70,6 +94,7 @@ final class StartupReportTests: XCTestCase {
 
   func testPermanentFailuresAndCancellation() async throws {
     let report = makeReport()
+    try report.setEnabled(true)
     for status in [200, 302, 403, 404, 422, 429, 503] {
       var calls = 0
       let ok = await report.report(version: "1.0.0", send: { _ in
@@ -79,5 +104,34 @@ final class StartupReportTests: XCTestCase {
       XCTAssertFalse(ok)
       XCTAssertEqual(calls, 1)
     }
+  }
+
+  @MainActor func testIndependentConsentAndRevocationDuringRetry() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let report = StartupReport(directory: root)
+    let crashes = CrashReporter(directory: root)
+    try crashes.setEnabled(true)
+    XCTAssertFalse(report.enabled)
+    try report.setEnabled(true)
+    let installation = try report.installation()
+    let restarted = StartupReport(directory: root)
+    XCTAssertTrue(restarted.enabled)
+    var sent = 0
+    let success = await restarted.report(version: "1.2.3", send: { _ in
+      sent += 1
+      return (503, nil, Data())
+    }, sleep: { _ in
+      try report.setEnabled(false)
+      try report.setEnabled(true)
+    })
+    XCTAssertFalse(success)
+    XCTAssertEqual(sent, 1)
+    XCTAssertTrue(crashes.enabled)
+    try crashes.setEnabled(false)
+    XCTAssertTrue(report.enabled)
+    XCTAssertEqual(try report.installation(), installation)
+    try report.setEnabled(false)
+    XCTAssertFalse(restarted.enabled)
   }
 }

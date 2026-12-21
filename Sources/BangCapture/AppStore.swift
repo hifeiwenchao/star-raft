@@ -101,6 +101,9 @@ final class AppStore: ObservableObject {
   @Published var mqttPort = 11883
   @Published var port: Int
   @Published var showConnection = false
+  @Published var showPrivacy = false
+  @Published var showFeedback = false
+  @Published private(set) var startupReporting = false
   @Published var showProxySettings = false
   @Published var proxySettingsPage = 0
   @Published private(set) var proxySettings = ProxySettings()
@@ -169,6 +172,27 @@ final class AppStore: ObservableObject {
   @Published private(set) var recentHandshakeErrors: [String] = []
   private let engine: CaptureEngine
   let crashes: CrashReporter
+  private let startupReport: StartupReport
+  private var reportTask: Task<Void, Never>?
+  private var reportingStarted = false
+
+  func startReporting() {
+    guard !reportingStarted else { return }
+    reportingStarted = true
+    crashes.launch()
+    startupReporting = startupReport.enabled
+    if startupReporting {
+      reportTask = Task { [startupReport] in
+        await startupReport.launch(version: UpdateController.installedVersion)
+      }
+    }
+  }
+
+  func setStartupReporting(_ value: Bool) throws {
+    try startupReport.setEnabled(value)
+    if !value { reportTask?.cancel() }
+    startupReporting = startupReport.enabled
+  }
 
   func resendSocketMessage(flowID: String, kind: String, data: Data) throws {
     guard let flow = flows.first(where: { $0.id == flowID }), flow.webSocket?.state == "open" else {
@@ -196,6 +220,7 @@ final class AppStore: ObservableObject {
     flowStore = limits.store
     self.certificateDirectory = certificateDirectory
     crashes = CrashReporter(directory: certificateDirectory)
+    startupReport = StartupReport(directory: certificateDirectory)
     port = preferences.object(forKey: "proxyPort") as? Int ?? 8080
     enginePath = preferences.string(forKey: "enginePath") ?? ""
     archiveEnabled = preferences.bool(forKey: "archiveEnabled")
@@ -636,6 +661,8 @@ final class AppStore: ObservableObject {
     return true
   }
   func shutdown() {
+    reportTask?.cancel()
+    crashes.stop()
     recoveryTask?.cancel()
     replayTask?.cancel()
     startupTask?.cancel()

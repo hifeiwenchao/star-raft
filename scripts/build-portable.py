@@ -1,5 +1,6 @@
 """Build and smoke-test a standalone desktop archive on its target OS."""
 import hashlib
+from importlib.metadata import distribution
 import os
 from pathlib import Path
 import platform
@@ -87,6 +88,9 @@ def build():
         notices = folder / "Licenses"
         notices.mkdir()
         shutil.copy2(ROOT / "packaging" / "licenses" / "mitmproxy.txt", notices)
+        pillow = distribution('Pillow')
+        license_path = next(item for item in pillow.files if str(item).endswith('.dist-info/licenses/LICENSE'))
+        shutil.copy2(pillow.locate_file(license_path), notices / 'Pillow.txt')
         for license_file in (Path(sys.base_prefix) / "LICENSE.txt", Path(sysconfig.get_path("stdlib")) / "LICENSE.txt"):
             if license_file.is_file():
                 shutil.copy2(license_file, notices / "Python.txt")

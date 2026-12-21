@@ -10,6 +10,57 @@ import time
 from portable.runtime import CaptureRuntime
 
 
+def verify_privacy_ui(app):
+    """The UI smoke test uses an isolated app data directory."""
+    if app.telemetry.enabled or app.crashes.enabled or app.telemetry.id_path.exists():
+        raise RuntimeError('首次启动应等待两项独立授权')
+    window = app.privacy_settings()
+    window.nametowidget('startup').invoke()
+    if not app.telemetry.enabled or app.crashes.enabled:
+        raise RuntimeError('使用统计开关影响了崩溃报告')
+    window.nametowidget('crashes').invoke()
+    window.nametowidget('startup').invoke()
+    if app.telemetry.enabled or not app.crashes.enabled:
+        raise RuntimeError('崩溃与统计授权未独立保存')
+    window.nametowidget('crashes').invoke()
+    if app.crashes.file.exists() or app.crashes.enabled:
+        raise RuntimeError('关闭后仍有待发报告')
+    window.destroy()
+
+
+def verify_feedback_ui(app):
+    """Exercise packaged Pillow codecs, draft editing, thumbnails and the offline gate."""
+    import io
+    from PIL import Image
+    from portable import feedback
+    panel = app.feedback()
+    if panel.warning.winfo_manager() or not panel.send_button.instate(['disabled']):
+        raise RuntimeError('空草稿不应提示上传截图或允许提交')
+    panel.content.insert('1.0', '问题描述')
+    panel.email.set('example@example.com')
+    for fmt in ('PNG', 'JPEG', 'WEBP'):
+        buf = io.BytesIO()
+        Image.new('RGB', (40, 24), 'red').save(buf, fmt)
+        panel.add_images([feedback.prepare_image(buf.getvalue())])
+    panel.window.update_idletasks()
+    if len(panel.draft().images) != 3 or not panel.send_button.instate(['disabled']):
+        raise RuntimeError('反馈截图或上线前提交限制异常')
+    if not panel.warning.winfo_manager() or not panel.add.instate(['disabled']):
+        raise RuntimeError('截图隐私提示或张数限制异常')
+    preview = panel.preview(0)
+    preview.update_idletasks()
+    if preview.photo.width() != 40 or preview.photo.height() != 24:
+        raise RuntimeError('反馈截图预览异常')
+    preview.nametowidget('done').invoke()
+    panel.remove(1)
+    if len(panel.draft().images) != 2 or panel.draft().content != '问题描述':
+        raise RuntimeError('移除反馈截图失败')
+    panel.reset()
+    if panel.images or panel.warning.winfo_manager() or panel.email.get() or panel.content.get('1.0', 'end-1c'):
+        raise RuntimeError('新建反馈未清除旧内容')
+    panel.close()
+
+
 def verify_capture_ui(app):
     """Exercise the packaged Tk widgets with synthetic events and no live proxy."""
     app.clear()

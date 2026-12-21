@@ -21,9 +21,13 @@ class CrashTests(unittest.TestCase):
         self.schedule = patch.object(CrashReporter, 'schedule').start()
         self.addCleanup(patch.stopall)
 
-    def test_automatic_reporting_and_persistent_opt_out(self):
-        installation = StartupReport(self.root).installation()
+    def test_explicit_reporting_and_persistent_opt_out(self):
         self.client.launch()
+        self.assertFalse(self.client.enabled)
+        self.client.capture(RuntimeError)
+        self.assertFalse(self.client.identity.directory.exists())
+        self.client.set_enabled(True)
+        installation = StartupReport(self.root).installation()
         self.assertTrue(self.client.enabled)
         self.assertFalse(self.client.state['events'])
         self.client.capture(None, code=-9)
@@ -49,6 +53,7 @@ class CrashTests(unittest.TestCase):
 
     def test_opt_out_clears_queue_left_by_interrupted_shutdown(self):
         self.client.launch()
+        self.client.set_enabled(True)
         self.client.capture(RuntimeError, fatal=True)
         queued = self.client.file.read_bytes()
         self.client.set_enabled(False)
@@ -61,6 +66,46 @@ class CrashTests(unittest.TestCase):
         restarted.set_enabled(True)
         self.assertFalse(restarted.state['events'])
 
+    def test_old_queue_is_not_consent(self):
+        previous = self.client.identity.installation()
+        self.client.file.write_text(json.dumps({'events': [], 'attempts': [], 'retry': 0}))
+        self.client.launch()
+        self.assertFalse(self.client.enabled)
+        self.assertFalse(self.client.file.exists())
+        self.client.set_enabled(True)
+        self.assertEqual(previous, self.client.identity.installation())
+        self.assertFalse(self.client.state['events'])
+
+    @patch('portable.crash.post', return_value=OK)
+    def test_only_matching_consent_and_known_fields_can_be_replayed(self, post):
+        self.client.set_enabled(True)
+        self.client.capture(RuntimeError, fatal=True)
+        legacy = self.client.file.read_bytes()
+        self.client.set_enabled(False)
+        self.client.set_enabled(True)
+        self.client.file.write_bytes(legacy)
+        current = CrashReporter(self.root, '1.0.1')
+        current.launch()
+        self.assertTrue(current.enabled)
+        current.drain(current.cancel)
+        post.assert_not_called()
+
+        for _ in range(4):
+            current.capture(RuntimeError, fatal=True)
+        queue = json.loads(current.file.read_bytes())
+        entries = queue['events']
+        entries[0]['body']['context']['raw'] = 'private-value'
+        entries[1]['body']['exception']['message'] = 'private-value'
+        entries[2]['body']['exception']['stack_trace'] = '/home/private-value'
+        current.file.write_text(json.dumps(queue))
+        restarted = CrashReporter(self.root, '1.0.2')
+        restarted.launch()
+        restarted.drain(restarted.cancel)
+        post.assert_called_once()
+        self.assertNotIn(b'private-value', post.call_args.args[0])
+        self.assertEqual(json.loads(post.call_args.args[0]), entries[3]['body'])
+        self.assertNotIn(b'private-value', restarted.file.read_bytes())
+
     @patch('portable.crash.post', return_value=OK)
     def test_real_fatal_and_relaunch(self, post):
         program = '''
@@ -71,6 +116,7 @@ class UI:
     report_callback_exception = None
 client = CrashReporter(Path(sys.argv[1]), '1.0.0')
 client.launch()
+client.set_enabled(True)
 client.install(UI())
 raise ValueError('Cookie: private-value https://example.test')
 '''
@@ -88,6 +134,17 @@ raise ValueError('Cookie: private-value https://example.test')
         self.assertEqual(body['exception']['type'], 'ValueError')
         self.assertIn('__main__:', body['exception']['stack_trace'])
         self.assertFalse(client.state['events'])
+
+    def test_corrupt_queue_preserves_independent_permission(self):
+        self.client.set_enabled(True)
+        for raw in (b'not valid JSON', b'[]', b'null'):
+            self.client.file.write_bytes(raw)
+            current = CrashReporter(self.root, '1.0.1')
+            current.launch()
+            self.assertTrue(current.enabled)
+            self.assertFalse(current.state['events'])
+        current.set_enabled(False)
+        self.assertFalse(self.client.permission.exists())
 
     @patch('portable.crash.post', side_effect=[(429, '120', b''), TimeoutError(), (503, None, b''), OK])
     def test_retry(self, post):
@@ -109,6 +166,10 @@ raise ValueError('Cookie: private-value https://example.test')
         for _ in range(25):
             self.client.capture(ValueError, fatal=True)
         self.assertEqual(len(self.client.state['events']), 20)
+        self.client = CrashReporter(self.root, '1.0.1')
+        self.client.launch()
+        self.client.drain(self.client.cancel)
+        self.assertEqual(post.call_count, 5)
         self.client.launch()
         self.client.drain(self.client.cancel)
         self.assertEqual(post.call_count, 5)

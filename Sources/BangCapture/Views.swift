@@ -116,6 +116,8 @@ struct ContentView: View {
     }
     .navigationTitle("")
     .sheet(isPresented: $showRecording) { RecordingPanel(recording: store.recording) }
+    .sheet(isPresented: $store.showPrivacy) { PrivacyPanel(reporter: store.crashes) }
+    .sheet(isPresented: $store.showFeedback) { FeedbackPanel(form: FeedbackComposer()) }
     .toolbar {
       ToolbarItem(placement: .navigation) {
         Button { store.paused.toggle() } label: {

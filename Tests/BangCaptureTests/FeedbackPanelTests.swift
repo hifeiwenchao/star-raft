@@ -1,0 +1,42 @@
+import AppKit
+import CaptureCore
+import SwiftUI
+import XCTest
+@testable import BangCapture
+
+final class FeedbackPanelTests: XCTestCase {
+  @MainActor func testOfflinePanelAcceptsLocalEditingAndBulkAddIsAtomic() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let url = dir.appendingPathComponent("image.png")
+    try Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAACgAAAAYCAIAAAAH5iiXAAAAFXRFWHRDb21tZW50AC9Vc2Vycy9zZWNyZXTy0wsTAAAAOElEQVR4nO3NsQEAIAzDsOL/f4Y5D7gD0QM6d3aw9E5jDV6VGmvwqtRYg1elxhq8KjXW4FXzefwAZ/UBL9wJ8XkAAAAASUVORK5CYII=")!.write(to: url)
+    let form = FeedbackComposer()
+    XCTAssertFalse(form.canSubmit)
+    form.content = "启动时出现错误"
+    form.category = .bug
+    form.email = "invalid"
+    XCTAssertEqual(form.validation, .email)
+    form.email = "u@example.com"
+    XCTAssertNil(form.validation)
+    await form.add([url, dir.appendingPathComponent("missing.png")])
+    XCTAssertTrue(form.images.isEmpty)
+    await form.add([url, url, url])
+    XCTAssertEqual(form.images.count, 3)
+    await form.add([url])
+    XCTAssertEqual(form.images.count, 3)
+    form.remove(form.images[1].id)
+    XCTAssertEqual(form.images.count, 2)
+    XCTAssertFalse(form.canSubmit)
+    let view = NSHostingView(rootView: FeedbackPanel(form: form))
+    let size = view.fittingSize
+    XCTAssertGreaterThan(size.width, 450)
+    XCTAssertLessThanOrEqual(size.width, 760)
+    XCTAssertLessThanOrEqual(size.height, 680)
+    XCTAssertGreaterThan(size.height, 300)
+    form.reset()
+    XCTAssertEqual(form.validation, .empty)
+    XCTAssertTrue(form.images.isEmpty)
+    XCTAssertTrue(form.email.isEmpty)
+  }
+}

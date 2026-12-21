@@ -88,17 +88,19 @@ class Desktop(LiveTools):
         self.rebuild_timer = None
         self.build()
         self.updates = UpdateMenu(root, self.runtime.certificate_path.parent.parent)
+        self.updates.menu.add_separator()
+        self.updates.menu.add_command(label='意见反馈…', command=self.feedback)
         bar = root.nametowidget(str(root.cget('menu')))
         self.telemetry = telemetry.StartupReport(self.limits_path.parent)
         self.crashes = CrashReporter(self.limits_path.parent, self.updates.version)
-        self.crash_reporting = tk.BooleanVar()
         file_menu = tk.Menu(bar, tearoff=False)
         file_menu.add_command(label='打开会话…', command=self.open_session)
         file_menu.add_command(label='保存会话…', command=self.save_session)
         file_menu.add_command(label='加密保存会话…', command=lambda: self.save_session(True))
         file_menu.add_command(label='导出当前消息 JSON…', command=self.export_messages)
         file_menu.add_command(label='导出当前消息 CSV…', command=lambda: self.export_messages(True))
-        file_menu.add_checkbutton(label="自动发送崩溃与异常报告", variable=self.crash_reporting, command=self.toggle_crashes)
+        file_menu.add_separator()
+        file_menu.add_command(label="隐私与诊断…", command=self.privacy_settings)
         self.live_menu(bar)
         bar.insert_cascade(0, label='文件', menu=file_menu)
         self.protected = False
@@ -109,12 +111,41 @@ class Desktop(LiveTools):
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.after(40, self.poll)
 
-    def toggle_crashes(self):
-        try:
-            self.crashes.set_enabled(self.crash_reporting.get())
-        except (OSError, ValueError):
-            self.crash_reporting.set(self.crashes.enabled)
-            messagebox.showerror("崩溃与异常报告", "无法更新上报设置，请检查本地目录权限。", parent=self.root)
+    def feedback(self):
+        from portable.feedback_ui import FeedbackPanel
+        return FeedbackPanel(self.root)
+
+    def privacy_settings(self):
+        window = tk.Toplevel(self.root)
+        window.title('隐私与诊断')
+        window.transient(self.root)
+        window.grab_set()
+
+        def note(text):
+            ttk.Label(window, text=text, wraplength=440, justify='left').pack(fill='x', padx=20, pady=(0, 12))
+
+        def option(name, label, reporter):
+            value = tk.BooleanVar(window, value=reporter.enabled)
+
+            def toggle():
+                try:
+                    reporter.set_enabled(value.get())
+                except (OSError, ValueError):
+                    value.set(reporter.enabled)
+                    messagebox.showerror('隐私与诊断', '无法更新设置，请检查本机数据目录权限。', parent=window)
+
+            ttk.Checkbutton(window, name=name, text=label, variable=value, command=toggle).pack(
+                anchor='w', padx=18, pady=(12, 6))
+
+        option('startup', '发送使用统计', self.telemetry)
+        note('从下次启动起，每次发送一次启动事件，用于统计安装数和活跃情况。事件明细保留 30 天，安装和每日活跃记录长期保留。')
+        option('crashes', '自动发送崩溃与异常报告', self.crashes)
+        note('用于定位故障。报告包括时间、异常类型、预设描述和模块，可能包含退出码和模块行号。本地最多保留 7 天，服务端明细保留 30 天，问题汇总长期保留。')
+        note('两项共用星舟的随机安装 ID，另附事件 ID、应用标识、版本和系统类别。不会发送抓包内容、原始日志、账号或文件路径。')
+        note('两项均可单独选择。随时取消勾选即可停止发送并清除对应的待发记录。')
+        ttk.Button(window, text='完成', command=window.destroy).pack(anchor='e', padx=20, pady=(0, 16))
+        window.bind('<Escape>', lambda _: window.destroy())
+        return window
 
     def save_session(self, protect=False):
         if not self.model.flows:
@@ -721,11 +752,15 @@ def main():
         return
 
     root = tk.Tk()
-    app = Desktop(root)
     if sys.argv[1:] == ["--ui-smoke-test"]:
-        from portable.smoke import verify_capture_ui
+        import tempfile
+        from portable.smoke import verify_capture_ui, verify_feedback_ui, verify_privacy_ui
+        sandbox = tempfile.TemporaryDirectory()
+        app = Desktop(root, lambda callback: CaptureRuntime(callback, directory=Path(sandbox.name) / 'certificates'))
         try:
             root.update_idletasks()
+            verify_feedback_ui(app)
+            verify_privacy_ui(app)
             if session.unseal(session.seal(b'star-raft', 'smoke-test'), 'smoke-test') != b'star-raft':
                 raise RuntimeError('会话加密自检失败')
             flow = {"id": "smoke", "url": "https://example.test/v1/items", "method": "GET",
@@ -780,9 +815,10 @@ def main():
             verify_capture_ui(app)
         finally:
             app.close()
+            sandbox.cleanup()
         return
+    app = Desktop(root)
     app.crashes.launch()
-    app.crash_reporting.set(app.crashes.enabled)
     app.crashes.install(root)
     app.toggle_proxy()
     app.updates.schedule()

@@ -21,7 +21,8 @@ final class CrashReportTests: XCTestCase {
     XCTAssertEqual(value.level, "fatal")
     XCTAssertEqual(value.installation_id, installation)
     let request = try CrashQueue.request(value)
-    XCTAssertEqual(request.url?.absoluteString, "https://www.feiwenchao.com/api/telemetry/v1/crash")
+    XCTAssertEqual(request.url?.absoluteString, "https://api.feiwenchao.com/api/telemetry/v1/crash")
+    XCTAssertEqual(request.timeoutInterval, 10)
     XCTAssertEqual(request.httpMethod, "POST")
     XCTAssertEqual(request.value(forHTTPHeaderField: "Content-Type"), "application/json")
     let text = String(decoding: try XCTUnwrap(request.httpBody), as: UTF8.self)
@@ -64,13 +65,50 @@ final class CrashReportTests: XCTestCase {
     queue.prune(time + 604801)
     XCTAssertTrue(queue.entries.isEmpty)
   }
-  @MainActor func testAutomaticReportingAndPersistentOptOut() async throws {
+  func testUnexpectedOutboxValuesAreNotSent() throws {
+    let data = try JSONEncoder().encode(event())
+    let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    for key in ["message", "stack_trace", "type", "signal", "code", "context"] {
+      var damaged = fields
+      let section = key == "context" ? "context" : "exception"
+      var values = try XCTUnwrap(fields[section] as? [String: String])
+      values[key] = "/Users/private-value"
+      damaged[section] = values
+      let value = try JSONDecoder().decode(CrashEvent.self, from: JSONSerialization.data(withJSONObject: damaged))
+      XCTAssertThrowsError(try CrashQueue.request(value))
+    }
+  }
+
+  @MainActor func testReenablingCannotRestoreQueueFromPreviousGrant() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let file = dir.appendingPathComponent("telemetry/crashes.json")
+    let reporter = CrashReporter(directory: dir)
+    try reporter.setEnabled(true)
+    reporter.engineExited(-1, version: "1.0.0")
+    let previous = try Data(contentsOf: file)
+    try reporter.setEnabled(false)
+    try reporter.setEnabled(true)
+    try previous.write(to: file)
+    let restarted = CrashReporter(directory: dir)
+    restarted.launch()
+    defer { restarted.stop() }
+    XCTAssertTrue(restarted.enabled)
+    restarted.engineExited(2, version: "1.0.1")
+    let events = try JSONDecoder().decode(CrashQueue.self, from: Data(contentsOf: file)).entries
+    XCTAssertEqual(events.map { $0.event.exception.code }, ["2"])
+    try restarted.setEnabled(false)
+  }
+  @MainActor func testSeparateConsentAndPersistentOptOut() async throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: dir) }
     let reporter = CrashReporter(directory: dir)
     let file = dir.appendingPathComponent("telemetry/crashes.json")
     let start = Date().timeIntervalSince1970
     reporter.launch()
+    XCTAssertFalse(reporter.enabled)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("telemetry").path))
+    try reporter.setEnabled(true)
     XCTAssertTrue(reporter.enabled)
     let initial = try JSONDecoder().decode(CrashQueue.self, from: Data(contentsOf: file))
     XCTAssertGreaterThanOrEqual(initial.since, start)
@@ -106,6 +144,7 @@ final class CrashReportTests: XCTestCase {
     let file = dir.appendingPathComponent("telemetry/crashes.json")
     let reporter = CrashReporter(directory: dir)
     reporter.launch()
+    try reporter.setEnabled(true)
     reporter.engineExited(1, version: "1.0.2")
     let queued = try Data(contentsOf: file)
     try reporter.setEnabled(false)
@@ -118,5 +157,25 @@ final class CrashReportTests: XCTestCase {
     try next.setEnabled(true)
     let resumed = try JSONDecoder().decode(CrashQueue.self, from: Data(contentsOf: file))
     XCTAssertTrue(resumed.entries.isEmpty)
+  }
+
+  @MainActor func testLegacyAutomaticQueueDoesNotAuthorizeUpload() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let installation = try StartupReport(directory: dir).installation()
+    let file = dir.appendingPathComponent("telemetry/crashes.json")
+    let now = Int(Date().timeIntervalSince1970)
+    var old = CrashQueue(since: Double(now - 30))
+    old.add(CrashEvent(installation: installation, version: "1.0.2", at: now,
+      exception: .init(type: "EngineExit", message: "Capture engine exited unexpectedly", code: "1"), fatal: false))
+    try JSONEncoder().encode(old).write(to: file)
+    let reporter = CrashReporter(directory: dir)
+    reporter.launch()
+    XCTAssertFalse(reporter.enabled)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    if reporter.enabled { try reporter.setEnabled(false) }
+    try reporter.setEnabled(true)
+    XCTAssertTrue(try JSONDecoder().decode(CrashQueue.self, from: Data(contentsOf: file)).entries.isEmpty)
+    XCTAssertEqual(try StartupReport(directory: dir).installation(), installation)
   }
 }

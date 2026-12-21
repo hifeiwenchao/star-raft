@@ -4,6 +4,33 @@ import XCTest
 import CaptureCore
 
 final class CaptureStateTests: XCTestCase {
+  @MainActor
+  func testPrivacyControlsSurviveRelaunchIndependently() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let app = AppStore(certificateDirectory: folder, waitForUpdateHandoff: true)
+    defer { app.shutdown() }
+    app.startReporting()
+    XCTAssertFalse(app.startupReporting)
+    XCTAssertFalse(app.crashes.enabled)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("telemetry").path))
+    try app.setStartupReporting(true)
+    XCTAssertTrue(StartupReport(directory: folder).enabled)
+    XCTAssertFalse(app.crashes.enabled)
+    try app.crashes.setEnabled(true)
+    try app.setStartupReporting(false)
+    XCTAssertFalse(app.startupReporting)
+    XCTAssertTrue(app.crashes.enabled)
+    app.shutdown()
+    let next = AppStore(certificateDirectory: folder, waitForUpdateHandoff: true)
+    defer { next.shutdown() }
+    next.startReporting()
+    XCTAssertFalse(next.startupReporting)
+    XCTAssertTrue(next.crashes.enabled)
+    try next.crashes.setEnabled(false)
+    XCTAssertFalse(next.crashes.enabled)
+  }
+
   private func row(_ id: String) -> CaptureFlow {
     CaptureFlow(id: id, url: "https://example.test/", method: "GET", scheme: "https",
       host: "example.test", path: "/", port: 443, httpVersion: "HTTP/2", startedAt: 1,

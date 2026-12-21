@@ -14,9 +14,30 @@ struct CrashEvent: Codable, Sendable {
   let timestamp: Int
   let exception: Exception
   let context: [String: String]
+  private static let fatalTypes = ["EXC_BAD_ACCESS", "EXC_CRASH", "EXC_BREAKPOINT", "EXC_BAD_INSTRUCTION",
+    "EXC_ARITHMETIC", "EXC_GUARD", "EXC_RESOURCE", "NativeCrash"]
+  private static let signals = ["SIGABRT", "SIGSEGV", "SIGBUS", "SIGILL", "SIGTRAP", "SIGFPE"]
+
+  // Also enforce the original capture policy when restoring a local outbox.
+  var safeToSend: Bool {
+    guard app_id == TelemetryAPI.appID, os == "macos", TelemetryAPI.validID(installation_id),
+      TelemetryAPI.validID(event_id), version.wholeMatch(of: #/[A-Za-z0-9][A-Za-z0-9._+\-]{0,63}/#) != nil
+    else { return false }
+    if level == "error" {
+      return context == ["module": "engine", "operation": "run"] && exception.type == "EngineExit"
+        && exception.message == "Capture engine exited unexpectedly" && Int32(exception.code ?? "") != nil
+        && exception.signal == nil && exception.stack_trace == nil
+    }
+    guard level == "fatal", context == ["module": "desktop"], Self.fatalTypes.contains(exception.type),
+      exception.message == "Desktop process crashed", exception.code == nil,
+      exception.signal.map(Self.signals.contains) ?? true else { return false }
+    guard let stack = exception.stack_trace else { return true }
+    let frames = stack.split(separator: "\n", omittingEmptySubsequences: false)
+    return frames.count <= 128 && frames.allSatisfy { $0.wholeMatch(of: #/StarRaft\+0x[a-f0-9]{1,16}/#) != nil }
+  }
 
   init(installation: String, version: String, at time: Int, exception: Exception, fatal: Bool) {
-    app_id = "star-raft"
+    app_id = TelemetryAPI.appID
     installation_id = installation
     event_id = UUID().uuidString.lowercased()
     self.version = version
@@ -46,9 +67,8 @@ struct CrashEvent: Codable, Sendable {
     let kind = info["type"] as? String ?? ""
     let signal = info["signal"] as? String ?? ""
     guard !["SIGKILL", "SIGTERM", "SIGINT", "SIGQUIT"].contains(signal) else { return nil }
-    var exception = Exception(type: ["EXC_BAD_ACCESS", "EXC_CRASH", "EXC_BREAKPOINT", "EXC_BAD_INSTRUCTION",
-      "EXC_ARITHMETIC", "EXC_GUARD", "EXC_RESOURCE"].contains(kind) ? kind : "NativeCrash", message: "Desktop process crashed")
-    if ["SIGABRT", "SIGSEGV", "SIGBUS", "SIGILL", "SIGTRAP", "SIGFPE"].contains(signal) { exception.signal = signal }
+    var exception = Exception(type: fatalTypes.contains(kind) ? kind : "NativeCrash", message: "Desktop process crashed")
+    if signals.contains(signal) { exception.signal = signal }
     if let images = report["usedImages"] as? [Object], let threads = report["threads"] as? [Object],
       let frames = threads.first(where: { $0["triggered"] as? Bool == true })?["frames"] as? [Object] {
       let lines = frames.prefix(128).compactMap { frame -> String? in
@@ -68,6 +88,7 @@ struct CrashQueue: Codable {
     var rejected = false
   }
   let since: Double
+  var grant: UUID?
   var seen: [UUID: Int] = [:]
   var entries: [Entry] = []
   var retryAt = 0
@@ -75,7 +96,7 @@ struct CrashQueue: Codable {
   mutating func prune(_ now: Int) {
     entries.removeAll { $0.event.timestamp < now - 604800 || $0.event.timestamp > now + 300 }
     seen = seen.filter { $0.value >= now - 604800 }
-    attempts.removeAll { $0 < now - 60 }
+    attempts.removeAll { $0 < now - 60 || $0 > now + 300 }
   }
   mutating func add(_ event: CrashEvent, incident: UUID? = nil) {
     if let incident {
@@ -86,16 +107,12 @@ struct CrashQueue: Codable {
     entries = Array(entries.suffix(20))
   }
   static func request(_ event: CrashEvent) throws -> URLRequest {
+    guard event.safeToSend else { throw CocoaError(.fileReadCorruptFile) }
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
     let body = try encoder.encode(event)
-    guard body.count <= 262144, (event.exception.stack_trace?.utf8.count ?? 0) <= 131072 else { throw URLError(.dataLengthExceedsMaximum) }
-    var request = URLRequest(url: URL(string: "https://www.feiwenchao.com/api/telemetry/v1/crash")!, timeoutInterval: 10)
-    request.httpMethod = "POST"
-    request.httpBody = body
-    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-    request.setValue("StarRaft", forHTTPHeaderField: "User-Agent")
-    return request
+    guard (event.exception.stack_trace?.utf8.count ?? 0) <= 131072 else { throw URLError(.dataLengthExceedsMaximum) }
+    return try TelemetryAPI.crash.request(body)
   }
   mutating func complete(_ id: String, status: Int, retry: String?, data: Data, now: Int, backoff: Int) {
     guard let index = entries.firstIndex(where: { $0.event.event_id == id }) else { return }
@@ -104,7 +121,8 @@ struct CrashQueue: Codable {
       code.doubleValue == 0, reply["message"] as? String == "ok", reply["data"] is NSNull {
       entries.remove(at: index)
     } else if status == 429 || (500...599).contains(status) {
-      retryAt = now + 1 + min(604801, max(1, status == 429 ? Int(retry ?? "") ?? 60 : backoff))
+      let seconds = Int(retry ?? "") ?? (status == 429 ? 60 : 0)
+      retryAt = now + 1 + min(604801, max(backoff, seconds))
     } else {
       entries[index].rejected = true
     }
@@ -116,6 +134,9 @@ struct CrashQueue: Codable {
   private let directory: URL
   private var file: URL { directory.appendingPathComponent("telemetry/crashes.json") }
   private var disabledFile: URL { directory.appendingPathComponent("telemetry/crashes.disabled") }
+  private var permission: ReportingPermission { .init(file: directory.appendingPathComponent("telemetry/crashes.enabled")) }
+  private var grant: UUID?
+  private var authorized: Bool { enabled && grant != nil && permission.grant == grant }
   private var state = CrashQueue(since: 0)
   private var worker: Task<Void, Never>?
   private var eligibleIDs = Set<String>()
@@ -124,28 +145,31 @@ struct CrashQueue: Codable {
   public init(directory: URL) { self.directory = directory }
 
   public func launch() {
-    let fm = FileManager.default
-    if fm.fileExists(atPath: disabledFile.path) {
+    guard !enabled else { return }
+    // Older releases created a queue automatically. Its presence is not consent.
+    guard let token = permission.grant, !FileManager.default.fileExists(atPath: disabledFile.path) else {
       try? removeFileIfPresent(file)
       return
     }
-    if !fm.fileExists(atPath: file.path) {
-      // Start a new reporting window without importing pre-upgrade crash reports.
-      try? setEnabled(true)
-      return
+    if let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 6 << 20,
+      let data = try? Data(contentsOf: file), let saved = try? JSONDecoder().decode(CrashQueue.self, from: data),
+      saved.grant == token, saved.since > 0 {
+      state = saved
+      state.entries = Array(saved.entries.suffix(20).filter { $0.event.safeToSend })
+    } else {
+      state = CrashQueue(since: Date().timeIntervalSince1970, grant: token)
+      guard persist() else { return }
     }
-    guard let data = try? Data(contentsOf: file), let saved = try? JSONDecoder().decode(CrashQueue.self, from: data),
-      saved.since > 0 else { return }
-    state = saved
+    grant = token
     enabled = true
     state.prune(now)
     let since = state.since, directory = directory
     worker = Task {
-      guard !Task.isCancelled else { return }
+      guard !Task.isCancelled, authorized else { return }
       let reports = await Task.detached(priority: .utility) {
         Self.readReports(directory: directory, since: since)
       }.value
-      guard !Task.isCancelled else { return }
+      guard !Task.isCancelled, authorized else { return }
       for (incident, event) in reports { state.add(event, incident: incident) }
       let old = state.entries.filter { !$0.rejected && !eligibleIDs.contains($0.event.event_id) }
       eligibleIDs.formUnion(old.prefix(5).map { $0.event.event_id })
@@ -173,20 +197,26 @@ struct CrashQueue: Codable {
     guard enabled != value else { return }
     if value {
       _ = try StartupReport(directory: directory).installation()
-      state = CrashQueue(since: Date().timeIntervalSince1970)
+      let token = UUID()
+      state = CrashQueue(since: Date().timeIntervalSince1970, grant: token)
       guard persist() else { throw CocoaError(.fileWriteUnknown) }
       try removeFileIfPresent(disabledFile)
+      grant = try permission.enable(token)
       enabled = true
       return
     }
-    // Persist the opt-out separately before clearing all queued events.
-    try Data().write(to: disabledFile, options: .atomic)
+    try permission.disable()
+    grant = nil
     enabled = false
-    worker?.cancel()
-    worker = nil
+    stop()
     eligibleIDs.removeAll()
     state = CrashQueue(since: 0)
     try removeFileIfPresent(file)
+  }
+
+  public func stop() {
+    worker?.cancel()
+    worker = nil
   }
 
   private func removeFileIfPresent(_ url: URL) throws {
@@ -197,7 +227,7 @@ struct CrashQueue: Codable {
   }
 
   public func engineExited(_ code: Int32, version: String) {
-    guard enabled, version.wholeMatch(of: #/[A-Za-z0-9][A-Za-z0-9._+\-]{0,63}/#) != nil,
+    guard authorized, version.wholeMatch(of: #/[A-Za-z0-9][A-Za-z0-9._+\-]{0,63}/#) != nil,
       let installation = try? StartupReport(directory: directory).installation() else { return }
     let exception = CrashEvent.Exception(type: "EngineExit", message: "Capture engine exited unexpectedly", code: String(code))
     let event = CrashEvent(installation: installation, version: version, at: now, exception: exception, fatal: false)
@@ -216,18 +246,9 @@ struct CrashQueue: Codable {
   }
 
   private func drain() async {
-    let config = URLSessionConfiguration.ephemeral
-    config.connectionProxyDictionary = [:]
-    config.httpCookieStorage = nil
-    config.urlCredentialStorage = nil
-    config.timeoutIntervalForResource = 10
-    let session = URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
-    defer {
-      session.invalidateAndCancel()
-      if !Task.isCancelled { worker = nil }
-    }
+    defer { if !Task.isCancelled { worker = nil } }
     var backoff = 5
-    while enabled && !Task.isCancelled {
+    while authorized && !Task.isCancelled {
       state.prune(now)
       eligibleIDs.formIntersection(state.entries.map { $0.event.event_id })
       guard let entry = state.entries.first(where: { !$0.rejected && eligibleIDs.contains($0.event.event_id) }) else {
@@ -238,19 +259,14 @@ struct CrashQueue: Codable {
         do { try await Task.sleep(for: .seconds(min(3600, deadline - now))) } catch { return }
         continue
       }
-      guard let request = try? CrashQueue.request(entry.event) else { return }
+      guard let request = try? CrashQueue.request(entry.event) else {
+        state.entries.removeAll { $0.event.event_id == entry.event.event_id }
+        continue
+      }
       state.attempts.append(now)
-      guard persist() else { return }
-      var status = 503, retry: String?, result = Data()
-      do {
-        let (data, response) = try await session.data(for: request)
-        if let http = response as? HTTPURLResponse {
-          status = http.statusCode
-          retry = http.value(forHTTPHeaderField: "Retry-After")
-          result = data
-        }
-      } catch { /* retain the original event for delayed retry */ }
-      guard !Task.isCancelled else { return }
+      guard persist(), authorized else { return }
+      let (status, retry, result) = (try? await TelemetryAPI.send(request)) ?? (503, nil, Data())
+      guard !Task.isCancelled, authorized else { return }
       state.complete(entry.event.event_id, status: status, retry: retry, data: result, now: now, backoff: backoff)
       backoff = state.retryAt > now ? min(3600, backoff * 2) : 5
       guard persist() else { return }
