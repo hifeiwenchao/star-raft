@@ -21,18 +21,45 @@ class CrashTests(unittest.TestCase):
         self.schedule = patch.object(CrashReporter, 'schedule').start()
         self.addCleanup(patch.stopall)
 
-    def test_consent_and_revoke(self):
-        self.client.capture(ValueError)
-        self.assertFalse(self.client.file.exists())
-        self.client.set_enabled(True)
+    def test_automatic_reporting_and_persistent_opt_out(self):
+        installation = StartupReport(self.root).installation()
+        self.client.launch()
+        self.assertTrue(self.client.enabled)
+        self.assertFalse(self.client.state['events'])
         self.client.capture(None, code=-9)
         body = self.client.state['events'][0]['body']
         self.assertEqual(body['exception']['code'], '-9')
         self.assertEqual(body['level'], 'error')
-        self.assertEqual(body['installation_id'], StartupReport(self.root).installation())
+        self.assertEqual(body['installation_id'], installation)
         self.client.set_enabled(False)
         self.assertFalse(self.client.file.exists())
         self.assertFalse(self.client.state['events'])
+
+        restarted = CrashReporter(self.root, '1.0.1')
+        restarted.launch()
+        self.assertFalse(restarted.enabled)
+        restarted.capture(RuntimeError)
+        self.assertFalse(restarted.file.exists())
+        self.assertEqual(StartupReport(self.root).installation(), installation)
+        restarted.set_enabled(True)
+        again = CrashReporter(self.root, '1.0.2')
+        again.launch()
+        self.assertTrue(again.enabled)
+        self.assertFalse(again.state['events'])
+
+    def test_opt_out_clears_queue_left_by_interrupted_shutdown(self):
+        self.client.launch()
+        self.client.capture(RuntimeError, fatal=True)
+        queued = self.client.file.read_bytes()
+        self.client.set_enabled(False)
+        # Simulate quitting after saving the preference but before removing the outbox.
+        self.client.file.write_bytes(queued)
+        restarted = CrashReporter(self.root, '1.0.2')
+        restarted.launch()
+        self.assertFalse(restarted.enabled)
+        self.assertFalse(restarted.file.exists())
+        restarted.set_enabled(True)
+        self.assertFalse(restarted.state['events'])
 
     @patch('portable.crash.post', return_value=OK)
     def test_real_fatal_and_relaunch(self, post):
@@ -43,7 +70,7 @@ from portable.crash import CrashReporter
 class UI:
     report_callback_exception = None
 client = CrashReporter(Path(sys.argv[1]), '1.0.0')
-client.set_enabled(True)
+client.launch()
 client.install(UI())
 raise ValueError('Cookie: private-value https://example.test')
 '''

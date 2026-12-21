@@ -115,6 +115,7 @@ struct CrashQueue: Codable {
   @Published public private(set) var enabled = false
   private let directory: URL
   private var file: URL { directory.appendingPathComponent("telemetry/crashes.json") }
+  private var disabledFile: URL { directory.appendingPathComponent("telemetry/crashes.disabled") }
   private var state = CrashQueue(since: 0)
   private var worker: Task<Void, Never>?
   private var eligibleIDs = Set<String>()
@@ -123,6 +124,16 @@ struct CrashQueue: Codable {
   public init(directory: URL) { self.directory = directory }
 
   public func launch() {
+    let fm = FileManager.default
+    if fm.fileExists(atPath: disabledFile.path) {
+      try? removeFileIfPresent(file)
+      return
+    }
+    if !fm.fileExists(atPath: file.path) {
+      // Start a new reporting window without importing pre-upgrade crash reports.
+      try? setEnabled(true)
+      return
+    }
     guard let data = try? Data(contentsOf: file), let saved = try? JSONDecoder().decode(CrashQueue.self, from: data),
       saved.since > 0 else { return }
     state = saved
@@ -130,6 +141,7 @@ struct CrashQueue: Codable {
     state.prune(now)
     let since = state.since, directory = directory
     worker = Task {
+      guard !Task.isCancelled else { return }
       let reports = await Task.detached(priority: .utility) {
         Self.readReports(directory: directory, since: since)
       }.value
@@ -159,16 +171,29 @@ struct CrashQueue: Codable {
 
   public func setEnabled(_ value: Bool) throws {
     guard enabled != value else { return }
-    if !value && FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
+    if value {
+      _ = try StartupReport(directory: directory).installation()
+      state = CrashQueue(since: Date().timeIntervalSince1970)
+      guard persist() else { throw CocoaError(.fileWriteUnknown) }
+      try removeFileIfPresent(disabledFile)
+      enabled = true
+      return
+    }
+    // Persist the opt-out separately before clearing all queued events.
+    try Data().write(to: disabledFile, options: .atomic)
+    enabled = false
     worker?.cancel()
     worker = nil
     eligibleIDs.removeAll()
-    state = CrashQueue(since: value ? Date().timeIntervalSince1970 : 0)
-    if value {
-      _ = try StartupReport(directory: directory).installation()
-      guard persist() else { throw CocoaError(.fileWriteUnknown) }
-    }
-    enabled = value
+    state = CrashQueue(since: 0)
+    try removeFileIfPresent(file)
+  }
+
+  private func removeFileIfPresent(_ url: URL) throws {
+    var isDirectory: ObjCBool = false
+    guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else { return }
+    guard !isDirectory.boolValue else { throw CocoaError(.fileWriteUnknown) }
+    try FileManager.default.removeItem(at: url)
   }
 
   public func engineExited(_ code: Int32, version: String) {

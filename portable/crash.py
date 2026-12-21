@@ -1,4 +1,4 @@
-"""Opt-in diagnostics. Only fixed labels and numeric locations enter the outbox."""
+"""Automatic diagnostics. Only fixed labels and numeric locations enter the outbox."""
 import http.client
 import json
 import os
@@ -47,6 +47,7 @@ class CrashReporter:
     def __init__(self, directory, version):
         self.identity = StartupReport(directory)
         self.file = self.identity.directory / 'crashes.json'
+        self.disabled_file = self.identity.directory / 'crashes.disabled'
         self.version = version
         self.enabled = False
         self.lock = threading.RLock()
@@ -77,13 +78,17 @@ class CrashReporter:
                 self.identity.installation()
                 self.reset()
                 self.save()
+                self.disabled_file.unlink(missing_ok=True)
                 self.cancel = threading.Event()
-            else:
-                self.file.unlink(missing_ok=True)
-                self.cancel.set()
-                self.worker = None
-                self.reset()
-            self.enabled = enabled
+                self.enabled = True
+                return
+            # Persist the opt-out before clearing the queue, even if removal fails.
+            self.disabled_file.touch(mode=0o600)
+            self.enabled = False
+            self.cancel.set()
+            self.worker = None
+            self.reset()
+            self.file.unlink(missing_ok=True)
 
     def prune(self, now):
         events = self.state['events']
@@ -94,6 +99,12 @@ class CrashReporter:
     def launch(self):
         with self.lock:
             try:
+                if self.disabled_file.exists():
+                    self.file.unlink(missing_ok=True)
+                    return
+                if not self.file.exists():
+                    self.set_enabled(True)
+                    return
                 if self.file.stat().st_size > 6 << 20:
                     return
                 self.state = json.loads(self.file.read_bytes())

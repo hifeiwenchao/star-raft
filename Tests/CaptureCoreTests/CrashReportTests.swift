@@ -27,7 +27,7 @@ final class CrashReportTests: XCTestCase {
     let text = String(decoding: try XCTUnwrap(request.httpBody), as: UTF8.self)
     for word in ["private", "secret", "Cookie", "Users", "\"event\""] { XCTAssertFalse(text.contains(word)) }
   }
-  func testConsentWindowAndScope() {
+  func testReportingWindowAndScope() {
     XCTAssertNil(CrashEvent.parseIPS(sample, installation: installation, since: Double(time+1), now: time))
     XCTAssertNil(CrashEvent.parseIPS(sample, installation: installation, since: 0, now: time+604801))
     XCTAssertNil(CrashEvent.parseIPS(sample, installation: installation, since: 0, now: time-301))
@@ -64,18 +64,59 @@ final class CrashReportTests: XCTestCase {
     queue.prune(time + 604801)
     XCTAssertTrue(queue.entries.isEmpty)
   }
-  @MainActor func testDisableClearsQueue() async throws {
+  @MainActor func testAutomaticReportingAndPersistentOptOut() async throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: dir) }
     let reporter = CrashReporter(directory: dir)
     let file = dir.appendingPathComponent("telemetry/crashes.json")
-    reporter.engineExited(1, version: "1.0.0")
-    XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
-    try reporter.setEnabled(true)
+    let start = Date().timeIntervalSince1970
+    reporter.launch()
+    XCTAssertTrue(reporter.enabled)
+    let initial = try JSONDecoder().decode(CrashQueue.self, from: Data(contentsOf: file))
+    XCTAssertGreaterThanOrEqual(initial.since, start)
+    XCTAssertTrue(initial.entries.isEmpty)
     reporter.engineExited(1, version: "1.0.0")
     let state = try JSONDecoder().decode(CrashQueue.self, from: Data(contentsOf: file))
-    XCTAssertEqual(state.entries.first?.event.installation_id, try StartupReport(directory: dir).installation())
+    let installation = try StartupReport(directory: dir).installation()
+    XCTAssertEqual(state.entries.first?.event.installation_id, installation)
     try reporter.setEnabled(false)
     XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+
+    let next = CrashReporter(directory: dir)
+    next.launch()
+    XCTAssertFalse(next.enabled)
+    next.engineExited(2, version: "1.0.0")
+    XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    XCTAssertEqual(try StartupReport(directory: dir).installation(), installation)
+
+    let resume = Date().timeIntervalSince1970
+    try next.setEnabled(true)
+    let resumed = try JSONDecoder().decode(CrashQueue.self, from: Data(contentsOf: file))
+    XCTAssertGreaterThanOrEqual(resumed.since, resume)
+    XCTAssertTrue(resumed.entries.isEmpty)
+    let restarted = CrashReporter(directory: dir)
+    restarted.launch()
+    XCTAssertTrue(restarted.enabled)
+    try restarted.setEnabled(false)
+  }
+
+  @MainActor func testOptOutClearsQueueLeftByInterruptedShutdown() async throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let file = dir.appendingPathComponent("telemetry/crashes.json")
+    let reporter = CrashReporter(directory: dir)
+    reporter.launch()
+    reporter.engineExited(1, version: "1.0.2")
+    let queued = try Data(contentsOf: file)
+    try reporter.setEnabled(false)
+    // Simulate quitting after saving the preference but before removing the outbox.
+    try queued.write(to: file)
+    let next = CrashReporter(directory: dir)
+    next.launch()
+    XCTAssertFalse(next.enabled)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    try next.setEnabled(true)
+    let resumed = try JSONDecoder().decode(CrashQueue.self, from: Data(contentsOf: file))
+    XCTAssertTrue(resumed.entries.isEmpty)
   }
 }
