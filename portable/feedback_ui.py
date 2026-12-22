@@ -68,8 +68,6 @@ class FeedbackPanel:
         self.message_trace = self.message.trace_add('write', self.show_status)
         row = ttk.Frame(panel)
         row.pack(fill='x', pady=(12, 0))
-        self.copy_button = ttk.Button(row, text='复制正文', command=self.copy)
-        self.copy_button.pack(side='left')
         self.send_button = ttk.Button(row, text='提交反馈', command=self.send)
         self.send_button.pack(side='right')
         self.close_button = ttk.Button(row, text='关闭', command=self.close)
@@ -117,7 +115,6 @@ class FeedbackPanel:
             self.new_button.pack(side='right')
         else:
             self.new_button.pack_forget()
-        self.copy_button.configure(state='normal' if text.strip() else 'disabled')
         self.close_button.configure(text='停止' if self.busy else '关闭')
         can_send = not self.busy
         if self.operation and self.operation.conflict:
@@ -130,12 +127,6 @@ class FeedbackPanel:
                 self.message.set(str(error))
         self.send_button.configure(text='原样重试' if self.locked else '提交反馈',
                                    state='normal' if can_send else 'disabled')
-
-    def copy(self):
-        self.window.clipboard_clear()
-        self.window.clipboard_append(self.content.get('1.0', 'end-1c'))
-        if not self.locked:
-            self.message.set('正文已复制。')
 
     def reset(self):
         if self.busy:

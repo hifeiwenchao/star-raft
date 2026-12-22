@@ -45,6 +45,8 @@ def verify_feedback_ui(app):
     panel.email.set('example@example.com')
     if panel.status.winfo_manager() or panel.send_button.instate(['disabled']):
         raise RuntimeError('修正邮箱后应收起提示并允许提交纯文字')
+    if set(panel.send_button.master.pack_slaves()) != {panel.close_button, panel.send_button}:
+        raise RuntimeError('编辑反馈时底部只应显示关闭和提交按钮')
     for fmt in ('PNG', 'JPEG', 'WEBP'):
         buf = io.BytesIO()
         Image.new('RGB', (40, 24), 'red').save(buf, fmt)

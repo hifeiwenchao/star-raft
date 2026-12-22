@@ -97,7 +97,6 @@ struct FeedbackPanel: View {
   @StateObject var form: FeedbackComposer
   @Environment(\.dismiss) private var dismiss
   @State private var preview: FeedbackScreenshot?
-  @State private var copied = false
 
   private var count: Int { FeedbackDraft.normalize(form.content).unicodeScalars.count }
 
@@ -128,7 +127,6 @@ struct FeedbackPanel: View {
     .padding(22).frame(width: 556).fixedSize(horizontal: false, vertical: true)
     .interactiveDismissDisabled(form.sending || form.preparing)
     .onDisappear { form.cancel() }
-    .onChange(of: form.content) { copied = false }
     .sheet(item: $preview) { picture in
       VStack {
         if let image = NSImage(data: picture.data) {
@@ -189,10 +187,6 @@ struct FeedbackPanel: View {
 
   private var actions: some View {
     HStack {
-      Button(copied ? "已复制" : "复制正文") {
-        NSPasteboard.general.clearContents()
-        copied = NSPasteboard.general.setString(form.content, forType: .string)
-      }.disabled(form.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
       Spacer()
       if form.sending {
         ProgressView().controlSize(.small)
