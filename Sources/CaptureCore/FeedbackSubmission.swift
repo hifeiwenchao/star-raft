@@ -28,11 +28,10 @@ public actor FeedbackSubmission {
     self.sleep = sleep
   }
 
-  public func submit(confirmed: Bool = false) async throws -> String {
+  public func submit() async throws -> String {
     if let receipt { return receipt }
     guard !busy else { throw FeedbackError.busy }
     guard !conflict else { throw FeedbackError.conflict }
-    guard draft.images.isEmpty || confirmed else { throw FeedbackError.confirmation }
     guard Date() >= retryAt else { throw FeedbackError.retryLater }
     busy = true
     defer { busy = false }

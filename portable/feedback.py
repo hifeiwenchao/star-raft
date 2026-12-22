@@ -19,8 +19,6 @@ BASE = 'https://' + API_HOST + '/api/telemetry/v1/'
 TOKEN = BASE + 'oss_token'
 SUBMIT = BASE + 'feedback/submit'
 MAX_BYTES = 5 << 20
-PRIVACY = ('图片将通过公开链接展示，拿到链接的人无需登录即可查看。请先遮挡账号、密钥和个人信息。'
-           '邮箱选填，仅用于联系。反馈和图片保留 90 天，下架后也无法收回他人已保存的副本。')
 
 
 class FeedbackError(ValueError):
@@ -208,7 +206,7 @@ def _response(raw):
             return value['data']
     except (ValueError, KeyError, TypeError, RecursionError):
         pass
-    raise FeedbackError('未获得有效回执，请原样重试。')
+    raise FeedbackError('暂未确认提交结果，请原样重试。')
 
 
 class Submission:
@@ -241,7 +239,7 @@ class Submission:
                 return _response(raw)
             if status == 409:
                 self.conflict = True
-                raise FeedbackError('此次反馈编号已被使用。请勿重复提交。')
+                raise FeedbackError('提交请求冲突，请勿重复提交。')
             if status == 429 or 500 <= status <= 599:
                 try:
                     seconds = max(0, int(retry or (60 if status == 429 else 0)))
@@ -294,16 +292,14 @@ class Submission:
             self._request(item['upload_url'], payload, cancel, mime)
             self.uploaded[i] = upload_id, binding
 
-    def submit(self, *, confirmed=False, cancel=None):
+    def submit(self, *, cancel=None):
         if not self.lock.acquire(blocking=False):
             raise FeedbackError('正在提交，请稍候。')
         try:
             if self.receipt:
                 return self.receipt
             if self.conflict:
-                raise FeedbackError('此次反馈编号已被使用。请勿重复提交。')
-            if self.draft.images and not confirmed:
-                raise FeedbackError('请先确认图片可以公开展示。')
+                raise FeedbackError('提交请求冲突，请勿重复提交。')
             if time.time() < self.retry_at:
                 raise FeedbackError('请求频繁，请稍后重试。')
             cancel = cancel or threading.Event()
@@ -326,7 +322,7 @@ class Submission:
             try:
                 self.receipt = _id(data['feedback_id'])
             except (KeyError, TypeError, ValueError):
-                raise FeedbackError('未获得有效回执，请原样重试。') from None
+                raise FeedbackError('暂未确认提交结果，请原样重试。') from None
             return self.receipt
         finally:
             self.lock.release()

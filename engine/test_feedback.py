@@ -61,12 +61,8 @@ class FeedbackTests(unittest.TestCase):
                                                 content='建议保留上次的工作区'))
 
     @patch('http.client.HTTPSConnection')
-    def test_default_transport_uploads_only_after_confirmation(self, connect):
-        self.assertIn('90 天', fb.PRIVACY)
-        self.assertIn('无需登录', fb.PRIVACY)
+    def test_default_transport_uploads_on_submit_and_reuses_receipt(self, connect):
         item = fb.Submission(fb.Draft(images=(self.image,)))
-        with self.assertRaises(fb.FeedbackError):
-            item.submit()
         connect.assert_not_called()
         grant = form()
         response = connect.return_value.getresponse.return_value
@@ -74,7 +70,8 @@ class FeedbackTests(unittest.TestCase):
         response.read.side_effect = [reply(uploads=[grant])[2], reply(feedback_id=RECEIPT)[2]]
         upload = unittest.mock.Mock(status=201)
         connect.return_value.getresponse.side_effect = [response, upload, response]
-        self.assertEqual(item.submit(confirmed=True), RECEIPT)
+        self.assertEqual(item.submit(), RECEIPT)
+        self.assertEqual(item.submit(), RECEIPT)
         self.assertEqual([call.args[0] for call in connect.call_args_list],
                          ['api.feiwenchao.com', 'star-raft.oss-cn-hangzhou.aliyuncs.com', 'api.feiwenchao.com'])
         requests = [call.args for call in connect.return_value.request.call_args_list]
@@ -162,15 +159,13 @@ class FeedbackTests(unittest.TestCase):
 
         item = fb.Submission(fb.Draft(images=(self.image, self.image), content='问题', category='bug',
                                       email='user@example.com'), send=send)
-        with self.assertRaises(fb.FeedbackError):
-            item.submit()
         self.assertFalse(requests)
         with self.assertRaises(fb.FeedbackError):
-            item.submit(confirmed=True)
+            item.submit()
         self.assertEqual([r[0] for r in requests], [TOKEN, BUCKET, BUCKET])
         cancel = threading.Event()
         with patch.object(cancel, 'wait', return_value=False):
-            self.assertEqual(item.submit(confirmed=True, cancel=cancel), RECEIPT)
+            self.assertEqual(item.submit(cancel=cancel), RECEIPT)
         self.assertEqual([r[0] for r in requests], [TOKEN, BUCKET, BUCKET, TOKEN, BUCKET, SUBMIT, SUBMIT, SUBMIT])
         first, second, final = [json.loads(requests[i][1]) for i in (0, 3, 5)]
         metadata = {'content_type': 'image/png', 'size': len(self.image.data)}
@@ -198,9 +193,9 @@ class FeedbackTests(unittest.TestCase):
 
         item = fb.Submission(fb.Draft(images=(self.image,)), send=send)
         with self.assertRaises(fb.FeedbackError):
-            item.submit(confirmed=True)
+            item.submit()
         with patch('portable.feedback.time.time', return_value=time.time()+3600):
-            self.assertEqual(item.submit(confirmed=True), RECEIPT)
+            self.assertEqual(item.submit(), RECEIPT)
         self.assertEqual([r[0] for r in requests], [TOKEN, BUCKET, SUBMIT, SUBMIT])
         self.assertEqual(requests[2][1], requests[3][1])
         self.assertEqual(set(json.loads(requests[2][1])), {'app_id', 'request_id', 'upload_ids'})
@@ -219,8 +214,8 @@ class FeedbackTests(unittest.TestCase):
         item = fb.Submission(fb.Draft(images=(self.image, self.image)), send=send)
         for _ in range(2):
             with self.assertRaises(fb.FeedbackError):
-                item.submit(confirmed=True)
-        self.assertEqual(item.submit(confirmed=True), RECEIPT)
+                item.submit()
+        self.assertEqual(item.submit(), RECEIPT)
         self.assertEqual([len(x['files']) for x in requests[:-1]], [2, 1, 1])
         self.assertEqual(requests[-1]['upload_ids'], [a['upload_id'], c['upload_id']])
 
@@ -235,7 +230,7 @@ class FeedbackTests(unittest.TestCase):
                 self.assertEqual(url, TOKEN)
                 return reply(uploads=[dict(form(), **override)])
             with self.subTest(override=override), self.assertRaises(fb.FeedbackError):
-                fb.Submission(fb.Draft(images=(self.image,)), send=send).submit(confirmed=True)
+                fb.Submission(fb.Draft(images=(self.image,)), send=send).submit()
 
     def test_entire_batch_is_checked_before_upload(self):
         first, last = form(), form()
@@ -245,7 +240,7 @@ class FeedbackTests(unittest.TestCase):
                 self.assertEqual(url, TOKEN)
                 return reply(uploads=[first, other])
             with self.assertRaises(fb.FeedbackError):
-                fb.Submission(fb.Draft(images=(self.image, self.image)), send=send).submit(confirmed=True)
+                fb.Submission(fb.Draft(images=(self.image, self.image)), send=send).submit()
 
     def test_uncertain_submit_stays_locked_through_gateway_failure(self):
         responses = [(503, None, b''), (403, None, b''), (404, None, b''), reply(feedback_id=RECEIPT)]

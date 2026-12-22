@@ -2,7 +2,7 @@
 import queue
 import threading
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, ttk
 
 from portable import feedback
 
@@ -24,7 +24,8 @@ class FeedbackPanel:
         self.busy = False
         self.cancel = threading.Event()
         self.closed = False
-        panel = ttk.Frame(window, padding=18)
+        self.success_timer = None
+        self.editor = panel = ttk.Frame(window, padding=18)
         panel.pack(fill='both', expand=True)
 
         row = ttk.Frame(panel)
@@ -103,6 +104,8 @@ class FeedbackPanel:
         return bool(self.operation and (self.operation.pending or self.operation.conflict))
 
     def refresh(self):
+        if self.success_timer is not None:
+            return
         text = self.content.get('1.0', 'end-1c')
         self.counter.set(f'{len(feedback.normalized_text(text))} / 2000')
         readonly = self.busy or self.locked
@@ -114,11 +117,9 @@ class FeedbackPanel:
             self.new_button.pack(side='right')
         else:
             self.new_button.pack_forget()
-        receipt = self.operation and self.operation.receipt
-        self.copy_button.configure(text='复制回执' if receipt else '复制正文',
-                                   state='normal' if receipt or text.strip() else 'disabled')
+        self.copy_button.configure(state='normal' if text.strip() else 'disabled')
         self.close_button.configure(text='停止' if self.busy else '关闭')
-        can_send = not self.busy and not receipt
+        can_send = not self.busy
         if self.operation and self.operation.conflict:
             can_send = False
         try:
@@ -127,13 +128,12 @@ class FeedbackPanel:
             can_send = False
             if not self.message.get() and (text or self.email.get()):
                 self.message.set(str(error))
-        self.send_button.configure(text='已收到反馈' if receipt else '原样重试' if self.locked else '提交反馈',
+        self.send_button.configure(text='原样重试' if self.locked else '提交反馈',
                                    state='normal' if can_send else 'disabled')
 
     def copy(self):
-        receipt = self.operation and self.operation.receipt
         self.window.clipboard_clear()
-        self.window.clipboard_append(receipt or self.content.get('1.0', 'end-1c'))
+        self.window.clipboard_append(self.content.get('1.0', 'end-1c'))
         if not self.locked:
             self.message.set('正文已复制。')
 
@@ -203,21 +203,23 @@ class FeedbackPanel:
             ttk.Button(self.tiles, text=f'移除图片 {i+1}', command=lambda index=i: self.remove(index)).grid(row=1, column=i)
 
     def send(self):
-        if self.busy or (self.operation and (self.operation.receipt or self.operation.conflict)):
+        if self.busy or self.success_timer is not None or (self.operation and self.operation.conflict):
             return
         try:
             draft = self.draft()
         except feedback.FeedbackError as error:
             self.message.set(str(error))
             return
-        if draft.images and not messagebox.askokcancel('确认公开展示图片？', feedback.PRIVACY,
-                                                       parent=self.window, default='cancel'):
-            return
         if self.operation is None:
             self.operation = feedback.Submission(draft)
         operation = self.operation
-        self.run('正在提交反馈…', lambda: operation.submit(confirmed=bool(draft.images), cancel=self.cancel),
-                 lambda receipt: self.message.set(f'已收到反馈。回执编号  {receipt}'))
+        self.run('正在提交反馈…', lambda: operation.submit(cancel=self.cancel), self.show_success)
+
+    def show_success(self, _):
+        self.editor.pack_forget()
+        self.window.geometry('')
+        ttk.Label(self.window, text='提交成功', padding=(48, 24)).pack()
+        self.success_timer = self.window.after(1500, self.close)
 
     def run(self, status, work, finish):
         self.busy = True
@@ -261,6 +263,9 @@ class FeedbackPanel:
             self.message.set('正在停止…')
             return
         self.closed = True
+        if self.success_timer is not None:
+            self.window.after_cancel(self.success_timer)
+            self.success_timer = None
         self.email.trace_remove('write', self.email_trace)
         self.message.trace_remove('write', self.message_trace)
         self.email.set('')

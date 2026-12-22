@@ -3,7 +3,7 @@ import ImageIO
 import UniformTypeIdentifiers
 
 public enum FeedbackError: LocalizedError, Sendable, Equatable {
-  case empty, content, email, count, size, dimensions, image, confirmation
+  case empty, content, email, count, size, dimensions, image
   case busy, retryLater, credentials, upload, invalid, conflict, uncertain, unavailable
 
   public var errorDescription: String? {
@@ -15,14 +15,13 @@ public enum FeedbackError: LocalizedError, Sendable, Equatable {
     case .size: return "每张图片须在 5 MiB 以内。"
     case .dimensions: return "单边不能超过 8192 像素，总像素不能超过 2000 万。"
     case .image: return "请使用完整的静态 PNG、JPEG 或 WebP 图片。"
-    case .confirmation: return "请先确认图片可以公开展示。"
     case .busy: return "正在提交，请稍候。"
     case .retryLater: return "请求频繁或服务暂不可用，请稍后原样重试。"
     case .credentials: return "图片上传凭证无效或已过期，请重试。"
     case .upload: return "图片上传失败，尚未提交。请重试未完成的图片。"
     case .invalid: return "请检查内容、邮箱或图片，修改后重试。"
-    case .conflict: return "此次反馈编号已被使用。请勿重复提交。"
-    case .uncertain: return "未获得有效回执，请原样重试。"
+    case .conflict: return "提交请求冲突，请勿重复提交。"
+    case .uncertain: return "暂未确认提交结果，请原样重试。"
     case .unavailable: return "反馈服务暂不可用，请稍后再试。"
     }
   }
@@ -41,7 +40,6 @@ public enum FeedbackCategory: String, CaseIterable, Sendable {
 }
 
 public struct FeedbackDraft: Sendable {
-  public static let privacy = "图片将通过公开链接展示，拿到链接的人无需登录即可查看。请先遮挡账号、密钥和个人信息。邮箱选填，仅用于联系。反馈和图片保留 90 天，下架后也无法收回他人已保存的副本。"
   public let content: String
   public let category: FeedbackCategory
   public let email: String

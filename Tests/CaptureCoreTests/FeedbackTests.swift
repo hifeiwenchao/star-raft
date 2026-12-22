@@ -52,15 +52,20 @@ final class FeedbackTests: XCTestCase {
     return try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
   }
 
-  func testImagesRequireConfirmationBeforeAnyRequest() async throws {
-    XCTAssertTrue(FeedbackDraft.privacy.contains("90 天"))
-    XCTAssertTrue(FeedbackDraft.privacy.contains("无需登录"))
-    let server = Server([])
+  func testImageOnlyUploadsOnSubmitAndReusesReceipt() async throws {
+    let id = UUID().uuidString.lowercased()
+    let server = Server([try reply(["uploads": [form(id)]]), (201, nil, Data()), try reply(["feedback_id": receipt])])
     let operation = FeedbackSubmission(try FeedbackDraft(images: [image()]), send: { try await server.send($0) })
-    do { _ = try await operation.submit(); XCTFail() }
-    catch { XCTAssertEqual(error as? FeedbackError, .confirmation) }
+    let before = await server.requests
+    XCTAssertTrue(before.isEmpty)
+    for _ in 0..<2 {
+      let result = try await operation.submit()
+      XCTAssertEqual(result, receipt)
+    }
     let requests = await server.requests
-    XCTAssertTrue(requests.isEmpty)
+    XCTAssertEqual(requests.map { $0.url?.absoluteString }, [tokenURL, inboxURL, submitURL])
+    let body = try fields(XCTUnwrap(requests.last))
+    XCTAssertEqual(body["upload_ids"] as? [String], [id])
   }
 
   func testValidationCountsUnicodeScalarsAndChecksOptionalMail() throws {
@@ -120,11 +125,8 @@ final class FeedbackTests: XCTestCase {
     let picture = try image()
     let draft = try FeedbackDraft(content: "问题", category: .bug, email: "user@example.com", images: [picture, picture])
     let operation = FeedbackSubmission(draft, send: { try await server.send($0) }, sleep: { await server.record($0) })
-    do { _ = try await operation.submit(); XCTFail() } catch { XCTAssertEqual(error as? FeedbackError, .confirmation) }
-    let before = await server.requests
-    XCTAssertTrue(before.isEmpty)
-    do { _ = try await operation.submit(confirmed: true); XCTFail() } catch { XCTAssertEqual(error as? FeedbackError, .upload) }
-    let result = try await operation.submit(confirmed: true)
+    do { _ = try await operation.submit(); XCTFail() } catch { XCTAssertEqual(error as? FeedbackError, .upload) }
+    let result = try await operation.submit()
     XCTAssertEqual(result, receipt)
     let requests = await server.requests
     XCTAssertEqual(requests.map { $0.url?.absoluteString }, [tokenURL, inboxURL, inboxURL, tokenURL, inboxURL, submitURL, submitURL, submitURL])
@@ -163,8 +165,8 @@ final class FeedbackTests: XCTestCase {
     let server = Server([try reply(["uploads": [form(id)]]), (201, nil, Data()), (200, nil, Data("{}".utf8)),
                          try reply(["feedback_id": receipt])])
     let task = FeedbackSubmission(try FeedbackDraft(images: [image()]), send: { try await server.send($0) })
-    do { _ = try await task.submit(confirmed: true); XCTFail() } catch { }
-    let result = try await task.submit(confirmed: true)
+    do { _ = try await task.submit(); XCTFail() } catch { XCTAssertEqual(error as? FeedbackError, .uncertain) }
+    let result = try await task.submit()
     XCTAssertEqual(result, receipt)
     let requests = await server.requests
     XCTAssertEqual(requests.map { $0.url?.absoluteString }, [tokenURL, inboxURL, submitURL, submitURL])
@@ -183,9 +185,9 @@ final class FeedbackTests: XCTestCase {
     let draft = try FeedbackDraft(images: [image(), image()])
     let task = FeedbackSubmission(draft, send: { try await server.send($0) })
     for _ in 0..<2 {
-      do { _ = try await task.submit(confirmed: true); XCTFail() } catch { }
+      do { _ = try await task.submit(); XCTFail() } catch { }
     }
-    let result = try await task.submit(confirmed: true)
+    let result = try await task.submit()
     XCTAssertEqual(result, receipt)
     let requests = await server.requests
     let final = try fields(XCTUnwrap(requests.last))
@@ -204,7 +206,7 @@ final class FeedbackTests: XCTestCase {
                  form(id, url: "https://api.feiwenchao.com."), form(id, url: "https://127.0.0.1")] {
       let server = Server([try reply(["uploads": [item]])])
       let task = FeedbackSubmission(try FeedbackDraft(images: [image()]), send: { try await server.send($0) })
-      do { _ = try await task.submit(confirmed: true); XCTFail() }
+      do { _ = try await task.submit(); XCTFail() }
       catch { XCTAssertEqual(error as? FeedbackError, .credentials) }
       let requests = await server.requests
       XCTAssertEqual(requests.map { $0.url?.absoluteString }, [tokenURL])
@@ -222,7 +224,7 @@ final class FeedbackTests: XCTestCase {
     for last in [first, invalid, form(id, expiry: -1)] {
       let server = Server([try reply(["uploads": [first, last]])])
       let operation = FeedbackSubmission(draft, send: { try await server.send($0) })
-      do { _ = try await operation.submit(confirmed: true); XCTFail() }
+      do { _ = try await operation.submit(); XCTFail() }
       catch { XCTAssertEqual(error as? FeedbackError, .credentials) }
       let requests = await server.requests
       XCTAssertEqual(requests.count, 1)

@@ -13,13 +13,13 @@ final class FeedbackComposer: ObservableObject {
   @Published private(set) var sending = false
   @Published private(set) var locked = false
   @Published private(set) var failure: FeedbackError?
-  @Published private(set) var receipt: String?
+  @Published private(set) var submitted = false
   private var operation: FeedbackSubmission?
   private var task: Task<Void, Never>?
 
   var readOnly: Bool { preparing || sending || locked }
   var canSubmit: Bool {
-    !preparing && !sending && receipt == nil && validation == nil && failure != .conflict
+    !preparing && !sending && !submitted && validation == nil && failure != .conflict
   }
   private func draft() throws -> FeedbackDraft {
     try FeedbackDraft(content: content, category: category, email: email, images: images)
@@ -60,14 +60,14 @@ final class FeedbackComposer: ObservableObject {
   func reset() {
     guard !preparing && !sending else { return }
     locked = false
-    receipt = nil
+    submitted = false
     images = []
     content = ""
     email = ""
     category = .other
   }
 
-  func send(confirmed: Bool) {
+  func send() {
     guard canSubmit, let draft = try? draft() else { return }
     let current = operation ?? FeedbackSubmission(draft)
     operation = current
@@ -76,7 +76,8 @@ final class FeedbackComposer: ObservableObject {
     task = Task {
       defer { sending = false; task = nil }
       do {
-        receipt = try await current.submit(confirmed: confirmed)
+        _ = try await current.submit()
+        submitted = true
         locked = true
       } catch {
         locked = await current.needsOriginalRequest
@@ -96,26 +97,30 @@ struct FeedbackPanel: View {
   @StateObject var form: FeedbackComposer
   @Environment(\.dismiss) private var dismiss
   @State private var preview: FeedbackScreenshot?
-  @State private var confirm = false
   @State private var copied = false
 
   private var count: Int { FeedbackDraft.normalize(form.content).unicodeScalars.count }
 
   var body: some View {
+    if form.submitted {
+      Label("提交成功", systemImage: "checkmark.circle.fill")
+        .font(.headline).foregroundStyle(.green)
+        .padding(.horizontal, 40).padding(.vertical, 24).fixedSize()
+        .task {
+          try? await Task.sleep(for: .milliseconds(1500))
+          if !Task.isCancelled { dismiss() }
+        }
+    } else {
+      composer
+    }
+  }
+
+  private var composer: some View {
     VStack(alignment: .leading, spacing: 14) {
       Label("意见反馈", systemImage: "bubble.left.and.text.bubble.right").font(.title2.bold())
-      if let receipt = form.receipt {
-        Label("已收到反馈", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-        Text("回执编号").font(.headline)
-        Text(receipt).font(.body.monospaced()).textSelection(.enabled)
-      } else {
-        editor.disabled(form.readOnly)
-        if let failure = form.failure ?? form.validation, failure != .empty {
-          Text(failure.localizedDescription).font(.callout).foregroundStyle(.red)
-        }
-        if form.locked && form.failure != .conflict {
-          Text("提交结果待确认。原样重试可找回同一回执，无需重新上传图片。").font(.callout)
-        }
+      editor.disabled(form.readOnly)
+      if let failure = form.failure ?? form.validation, failure != .empty {
+        Text(failure.localizedDescription).font(.callout).foregroundStyle(.red)
       }
       Divider()
       actions
@@ -132,10 +137,6 @@ struct FeedbackPanel: View {
         Button("完成") { preview = nil }.keyboardShortcut(.defaultAction)
       }.padding()
     }
-    .alert("确认公开展示图片？", isPresented: $confirm) {
-      Button("取消", role: .cancel) { }
-      Button("确认并提交") { form.send(confirmed: true) }
-    } message: { Text(FeedbackDraft.privacy) }
   }
 
   private var editor: some View {
@@ -188,10 +189,10 @@ struct FeedbackPanel: View {
 
   private var actions: some View {
     HStack {
-      Button(form.receipt != nil ? "复制回执" : copied ? "已复制" : "复制正文") {
+      Button(copied ? "已复制" : "复制正文") {
         NSPasteboard.general.clearContents()
-        copied = NSPasteboard.general.setString(form.receipt ?? form.content, forType: .string)
-      }.disabled(form.receipt == nil && form.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        copied = NSPasteboard.general.setString(form.content, forType: .string)
+      }.disabled(form.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
       Spacer()
       if form.sending {
         ProgressView().controlSize(.small)
@@ -199,12 +200,8 @@ struct FeedbackPanel: View {
       } else {
         if form.locked { Button("新建反馈") { form.reset() } }
         Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
-        if form.receipt == nil {
-          Button(form.locked ? "原样重试" : "提交反馈") {
-            if form.images.isEmpty { form.send(confirmed: false) }
-            else { confirm = true }
-          }.keyboardShortcut(.defaultAction).disabled(!form.canSubmit)
-        }
+        Button(form.locked ? "原样重试" : "提交反馈", action: form.send)
+          .keyboardShortcut(.defaultAction).disabled(!form.canSubmit)
       }
     }
   }
