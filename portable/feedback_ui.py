@@ -27,14 +27,11 @@ class FeedbackPanel:
         panel = ttk.Frame(window, padding=18)
         panel.pack(fill='both', expand=True)
 
-        def note(text):
-            ttk.Label(panel, text=text, justify='left', wraplength=500).pack(fill='x', pady=(4, 6))
-
-        if not feedback.SUBMISSION_ENABLED:
-            note('在线提交尚未开放。可复制正文，关闭窗口后会清除草稿，之后也不会自动发送。')
         row = ttk.Frame(panel)
         row.pack(fill='x', pady=(6, 10))
         ttk.Label(row, text='反馈类型').pack(side='left', padx=(0, 14))
+        if not feedback.SUBMISSION_ENABLED:
+            ttk.Label(row, text='仅本机预览').pack(side='right')
         self.controls = []
         for value, name in [('bug', '问题'), ('suggestion', '建议'), ('other', '其他')]:
             radio = ttk.Radiobutton(row, text=name, value=value, variable=self.category, command=self.edited)
@@ -43,7 +40,7 @@ class FeedbackPanel:
 
         row = ttk.Frame(panel)
         row.pack(fill='x')
-        ttk.Label(row, text='反馈内容（文字或截图至少一项）').pack(side='left')
+        ttk.Label(row, text='反馈内容（文字或图片至少一项）').pack(side='left')
         ttk.Label(row, textvariable=self.counter).pack(side='right')
         row = ttk.Frame(panel)
         row.pack(fill='both', expand=True, pady=(5, 10))
@@ -63,18 +60,15 @@ class FeedbackPanel:
         self.controls.append(entry)
         row = ttk.Frame(panel)
         row.pack(fill='x')
-        self.add = ttk.Button(row, text='添加截图…', command=self.pick)
+        self.add = ttk.Button(row, text='添加图片…', command=self.pick)
         self.add.pack(side='right')
         ttk.Label(row, text='最多 3 张静态 PNG、JPEG 或 WebP，每张不超过 5 MiB').pack(side='left')
         self.tiles = ttk.Frame(panel)
         self.tiles.pack(fill='x')
-        notice = ('提交截图后，' if feedback.SUBMISSION_ENABLED else '截图仅在本机预览。将来若提交截图，')
-        notice += '拿到公开链接的人无需登录即可查看。请先打码，下架后也无法收回他人已保存的副本。'
-        self.warning = ttk.Label(panel, text=notice, justify='left', wraplength=500)
-        note('正式提交后，服务端会保留反馈和截图 90 天。反馈独立于使用统计和崩溃报告，不附带安装 ID、日志或抓包记录。')
-        ttk.Label(panel, textvariable=self.message, wraplength=500, justify='left').pack(fill='x', pady=3)
+        self.status = ttk.Label(panel, textvariable=self.message, wraplength=500, justify='left')
+        self.message_trace = self.message.trace_add('write', self.show_status)
         row = ttk.Frame(panel)
-        row.pack(fill='x', pady=(6, 0))
+        row.pack(fill='x', pady=(12, 0))
         self.copy_button = ttk.Button(row, text='复制正文', command=self.copy)
         self.copy_button.pack(side='left')
         self.send_button = ttk.Button(row, text='提交反馈', command=self.send)
@@ -84,6 +78,12 @@ class FeedbackPanel:
         self.new_button = ttk.Button(row, text='新建反馈', command=self.reset)
         self.email_trace = self.email.trace_add('write', lambda *_: self.edited())
         self.refresh()
+
+    def show_status(self, *_):
+        if self.message.get():
+            self.status.pack(after=self.tiles, fill='x', pady=(6, 0))
+        else:
+            self.status.pack_forget()
 
     def draft(self):
         return feedback.Draft(self.content.get('1.0', 'end-1c'), self.category.get(),
@@ -153,18 +153,18 @@ class FeedbackPanel:
         self.edited()
 
     def pick(self):
-        paths = filedialog.askopenfilenames(parent=self.window, title='添加已打码的截图',
-            filetypes=[('截图', '*.png *.jpg *.jpeg *.webp')])
+        paths = filedialog.askopenfilenames(parent=self.window, title='添加已打码的图片',
+            filetypes=[('图片', '*.png *.jpg *.jpeg *.webp')])
         if not paths:
             return
         if len(paths) + len(self.images) > 3:
-            self.message.set('每条反馈最多添加 3 张截图。')
+            self.message.set('每条反馈最多添加 3 张图片。')
             return
-        self.run('正在本机处理截图…', lambda: [feedback.read_image(p) for p in paths], self.add_images)
+        self.run('正在本机处理图片…', lambda: [feedback.read_image(p) for p in paths], self.add_images)
 
     def add_images(self, values):
         if len(values) + len(self.images) > 3:
-            self.message.set('每条反馈最多添加 3 张截图。')
+            self.message.set('每条反馈最多添加 3 张图片。')
             return
         self.images.extend(values)
         self.render_images()
@@ -177,7 +177,7 @@ class FeedbackPanel:
 
     def preview(self, index):
         view = tk.Toplevel(self.window)
-        view.title('截图预览')
+        view.title('图片预览')
         view.transient(self.window)
         view.grab_set()
         view.photo = tk.PhotoImage(master=view, data=self.images[index].preview, format='png')
@@ -197,16 +197,12 @@ class FeedbackPanel:
     def render_images(self):
         for tile in self.tiles.winfo_children():
             tile.destroy()
-        if self.images:
-            self.warning.pack(after=self.tiles, fill='x', pady=6)
-        else:
-            self.warning.pack_forget()
         for i, image in enumerate(self.images):
             photo = tk.PhotoImage(master=self.window, data=image.thumbnail, format='png')
             thumb = ttk.Button(self.tiles, image=photo, command=lambda index=i: self.preview(index))
             thumb.photo = photo
             thumb.grid(row=0, column=i, padx=4, pady=4)
-            ttk.Button(self.tiles, text=f'移除截图 {i+1}', command=lambda index=i: self.remove(index)).grid(row=1, column=i)
+            ttk.Button(self.tiles, text=f'移除图片 {i+1}', command=lambda index=i: self.remove(index)).grid(row=1, column=i)
 
     def send(self):
         if self.busy or not feedback.SUBMISSION_ENABLED:
@@ -216,7 +212,7 @@ class FeedbackPanel:
         except feedback.FeedbackError as error:
             self.message.set(str(error))
             return
-        if draft.images and not messagebox.askokcancel('确认公开展示截图？', feedback.PRIVACY,
+        if draft.images and not messagebox.askokcancel('确认公开展示图片？', feedback.PRIVACY,
                                                        parent=self.window, default='cancel'):
             return
         if self.operation is None:
@@ -268,6 +264,7 @@ class FeedbackPanel:
             return
         self.closed = True
         self.email.trace_remove('write', self.email_trace)
+        self.message.trace_remove('write', self.message_trace)
         self.email.set('')
         self.images.clear()
         self.operation = None

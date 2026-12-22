@@ -12,6 +12,8 @@ final class FeedbackPanelTests: XCTestCase {
     let url = dir.appendingPathComponent("image.png")
     try Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAACgAAAAYCAIAAAAH5iiXAAAAFXRFWHRDb21tZW50AC9Vc2Vycy9zZWNyZXTy0wsTAAAAOElEQVR4nO3NsQEAIAzDsOL/f4Y5D7gD0QM6d3aw9E5jDV6VGmvwqtRYg1elxhq8KjXW4FXzefwAZ/UBL9wJ8XkAAAAASUVORK5CYII=")!.write(to: url)
     let form = FeedbackComposer()
+    let emptySize = NSHostingView(rootView: FeedbackPanel(form: form)).fittingSize
+    XCTAssertLessThanOrEqual(emptySize.height, 420)
     XCTAssertFalse(form.canSubmit)
     form.content = "启动时出现错误"
     form.category = .bug
@@ -32,8 +34,9 @@ final class FeedbackPanelTests: XCTestCase {
     let size = view.fittingSize
     XCTAssertGreaterThan(size.width, 450)
     XCTAssertLessThanOrEqual(size.width, 760)
-    XCTAssertLessThanOrEqual(size.height, 680)
-    XCTAssertGreaterThan(size.height, 300)
+    // Only the thumbnail row and its spacing should be added to the editor.
+    XCTAssertGreaterThan(size.height - emptySize.height, 70)
+    XCTAssertLessThanOrEqual(size.height - emptySize.height, 110)
     form.reset()
     XCTAssertEqual(form.validation, .empty)
     XCTAssertTrue(form.images.isEmpty)

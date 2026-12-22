@@ -9,19 +9,19 @@ public enum FeedbackError: LocalizedError, Sendable, Equatable {
   public var errorDescription: String? {
     switch self {
     case .offline: return "反馈服务尚未开放，内容仅在本机预览。"
-    case .empty: return "请填写反馈内容或添加截图。"
+    case .empty: return "请填写反馈内容或添加图片。"
     case .content: return "正文限 2000 个字符，请移除特殊控制字符。"
     case .email: return "请填写一个有效邮箱，或留空。"
-    case .count: return "每条反馈最多添加 3 张截图。"
-    case .size: return "每张截图须在 5 MiB 以内。"
+    case .count: return "每条反馈最多添加 3 张图片。"
+    case .size: return "每张图片须在 5 MiB 以内。"
     case .dimensions: return "单边不能超过 8192 像素，总像素不能超过 2000 万。"
     case .image: return "请使用完整的静态 PNG、JPEG 或 WebP 图片。"
-    case .confirmation: return "请先确认截图可以公开展示。"
+    case .confirmation: return "请先确认图片可以公开展示。"
     case .busy: return "正在提交，请稍候。"
     case .retryLater: return "请求频繁或服务暂不可用，请稍后原样重试。"
-    case .credentials: return "截图上传凭证无效或已过期，请重试。"
-    case .upload: return "截图上传失败，尚未提交。请重试未完成的截图。"
-    case .invalid: return "请检查内容、邮箱或截图，修改后重试。"
+    case .credentials: return "图片上传凭证无效或已过期，请重试。"
+    case .upload: return "图片上传失败，尚未提交。请重试未完成的图片。"
+    case .invalid: return "请检查内容、邮箱或图片，修改后重试。"
     case .conflict: return "此次反馈编号已被使用。请勿重复提交。"
     case .uncertain: return "未获得有效回执，请原样重试。"
     case .unavailable: return "反馈服务暂不可用，请稍后再试。"
@@ -42,7 +42,7 @@ public enum FeedbackCategory: String, CaseIterable, Sendable {
 }
 
 public struct FeedbackDraft: Sendable {
-  public static let privacy = "截图将通过公开链接展示，拿到链接的人无需登录即可查看。请先遮挡账号、密钥和个人信息。邮箱选填，仅用于联系。反馈和截图保留 90 天，下架后也无法收回他人已保存的副本。"
+  public static let privacy = "图片将通过公开链接展示，拿到链接的人无需登录即可查看。请先遮挡账号、密钥和个人信息。邮箱选填，仅用于联系。反馈和图片保留 90 天，下架后也无法收回他人已保存的副本。"
   public let content: String
   public let category: FeedbackCategory
   public let email: String

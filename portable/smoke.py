@@ -34,35 +34,44 @@ def verify_feedback_ui(app):
     from PIL import Image
     from portable import feedback
     panel = app.feedback()
-    if panel.warning.winfo_manager() or not panel.send_button.instate(['disabled']):
-        raise RuntimeError('空草稿不应提示上传截图或允许提交')
+    panel.window.update_idletasks()
+    empty_height = panel.window.winfo_reqheight()
+    if panel.status.winfo_manager() or not panel.send_button.instate(['disabled']):
+        raise RuntimeError('空草稿不应显示错误或允许提交')
     panel.content.insert('1.0', '问题描述')
+    panel.email.set('invalid')
+    if not panel.status.winfo_manager() or not panel.message.get():
+        raise RuntimeError('邮箱格式错误时应显示提示')
     panel.email.set('example@example.com')
+    if panel.status.winfo_manager():
+        raise RuntimeError('修正邮箱后应收起提示')
     for fmt in ('PNG', 'JPEG', 'WEBP'):
         buf = io.BytesIO()
         Image.new('RGB', (40, 24), 'red').save(buf, fmt)
         panel.add_images([feedback.prepare_image(buf.getvalue())])
     panel.window.update_idletasks()
     if len(panel.draft().images) != 3 or not panel.send_button.instate(['disabled']):
-        raise RuntimeError('反馈截图或上线前提交限制异常')
-    if not panel.warning.winfo_manager() or not panel.add.instate(['disabled']):
-        raise RuntimeError('截图隐私提示或张数限制异常')
+        raise RuntimeError('反馈图片或上线前提交限制异常')
+    if not panel.add.instate(['disabled']) or panel.message.get():
+        raise RuntimeError('添加三张图片后应禁用添加按钮且不提示错误')
+    if panel.window.winfo_reqheight() > empty_height + panel.tiles.winfo_reqheight():
+        raise RuntimeError('添加图片后应只增加缩略图区域')
     preview = panel.preview(0)
     preview.update_idletasks()
     if preview.photo.width() != 40 or preview.photo.height() != 24:
-        raise RuntimeError('反馈截图预览异常')
+        raise RuntimeError('反馈图片预览异常')
     preview.nametowidget('done').invoke()
     panel.remove(1)
     if len(panel.draft().images) != 2 or panel.draft().content != '问题描述':
-        raise RuntimeError('移除反馈截图失败')
+        raise RuntimeError('移除反馈图片失败')
     panel.reset()
-    if panel.images or panel.warning.winfo_manager() or panel.email.get() or panel.content.get('1.0', 'end-1c'):
+    if panel.images or panel.message.get() or panel.email.get() or panel.content.get('1.0', 'end-1c'):
         raise RuntimeError('新建反馈未清除旧内容')
     panel.email.set('user@example.com')
     panel.content.insert('1.0', 'temporary draft')
     panel.add_images([feedback.prepare_image(buf.getvalue())])
     panel.close()
-    if panel.images or panel.operation or panel.email.get() or panel.email.trace_info():
+    if panel.images or panel.operation or panel.email.get() or panel.email.trace_info() or panel.message.trace_info():
         raise RuntimeError('关闭窗口后未清除草稿或释放监听器')
 
 
