@@ -19,7 +19,7 @@ final class FeedbackComposer: ObservableObject {
 
   var readOnly: Bool { preparing || sending || locked }
   var canSubmit: Bool {
-    FeedbackSubmission.isAvailable && !preparing && !sending && receipt == nil && validation == nil && failure != .conflict
+    !preparing && !sending && receipt == nil && validation == nil && failure != .conflict
   }
   private func draft() throws -> FeedbackDraft {
     try FeedbackDraft(content: content, category: category, email: email, images: images)
@@ -103,13 +103,7 @@ struct FeedbackPanel: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
-      HStack {
-        Label("意见反馈", systemImage: "bubble.left.and.text.bubble.right").font(.title2.bold())
-        Spacer()
-        if !FeedbackSubmission.isAvailable {
-          Label("仅本机预览", systemImage: "lock").font(.callout).foregroundStyle(.secondary)
-        }
-      }
+      Label("意见反馈", systemImage: "bubble.left.and.text.bubble.right").font(.title2.bold())
       if let receipt = form.receipt {
         Label("已收到反馈", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
         Text("回执编号").font(.headline)

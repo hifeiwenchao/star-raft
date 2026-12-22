@@ -5,7 +5,7 @@ import XCTest
 @testable import BangCapture
 
 final class FeedbackPanelTests: XCTestCase {
-  @MainActor func testOfflinePanelAcceptsLocalEditingAndBulkAddIsAtomic() async throws {
+  @MainActor func testPanelAllowsValidTextOrImagesAndBulkAddIsAtomic() async throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -17,10 +17,13 @@ final class FeedbackPanelTests: XCTestCase {
     XCTAssertFalse(form.canSubmit)
     form.content = "启动时出现错误"
     form.category = .bug
+    XCTAssertTrue(form.canSubmit)
     form.email = "invalid"
     XCTAssertEqual(form.validation, .email)
+    XCTAssertFalse(form.canSubmit)
     form.email = "u@example.com"
     XCTAssertNil(form.validation)
+    XCTAssertTrue(form.canSubmit)
     await form.add([url, dir.appendingPathComponent("missing.png")])
     XCTAssertTrue(form.images.isEmpty)
     await form.add([url, url, url])
@@ -29,7 +32,9 @@ final class FeedbackPanelTests: XCTestCase {
     XCTAssertEqual(form.images.count, 3)
     form.remove(form.images[1].id)
     XCTAssertEqual(form.images.count, 2)
-    XCTAssertFalse(form.canSubmit)
+    XCTAssertTrue(form.canSubmit)
+    form.content = ""
+    XCTAssertTrue(form.canSubmit)
     let view = NSHostingView(rootView: FeedbackPanel(form: form))
     let size = view.fittingSize
     XCTAssertGreaterThan(size.width, 450)
@@ -39,6 +44,7 @@ final class FeedbackPanelTests: XCTestCase {
     XCTAssertLessThanOrEqual(size.height - emptySize.height, 110)
     form.reset()
     XCTAssertEqual(form.validation, .empty)
+    XCTAssertFalse(form.canSubmit)
     XCTAssertTrue(form.images.isEmpty)
     XCTAssertTrue(form.email.isEmpty)
   }

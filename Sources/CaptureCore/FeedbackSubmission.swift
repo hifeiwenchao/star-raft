@@ -2,9 +2,6 @@ import Foundation
 
 /// An operation owns one request ID and the exact bytes of any unacknowledged submit.
 public actor FeedbackSubmission {
-  // Enable only after the submit endpoint and attachment binding are deployed.
-  public static let isAvailable = false
-
   typealias Send = @Sendable (URLRequest) async throws -> TelemetryAPI.Response
   private let send: Send
   private let sleep: @Sendable (Int) async throws -> Void
@@ -21,10 +18,7 @@ public actor FeedbackSubmission {
   public var needsOriginalRequest: Bool { pending != nil || conflict }
 
   public init(_ draft: FeedbackDraft) {
-    self.init(draft, send: { request in
-      guard Self.isAvailable else { throw FeedbackError.offline }
-      return try await TelemetryAPI.send(request)
-    })
+    self.init(draft, send: { try await TelemetryAPI.send($0) })
   }
 
   init(_ draft: FeedbackDraft, send: @escaping Send,
@@ -130,7 +124,8 @@ public actor FeedbackSubmission {
         upload_url.wholeMatch(of: #/https:\/\/[A-Za-z0-9.\-]+(?::443)?\/?/#) != nil,
         let url = URL(string: upload_url, encodingInvalidCharacters: false),
         let host = url.host?.lowercased(), FeedbackDraft.validDomain(host),
-        ![TelemetryAPI.host, "www.feiwenchao.com", "feiwenchao.com"].contains(host),
+        host.hasPrefix(TelemetryAPI.appID + "."),
+        host.dropFirst(TelemetryAPI.appID.count + 1).wholeMatch(of: #/oss-[a-z][a-z0-9]*(?:-[a-z0-9]+)+\.aliyuncs\.com/#) != nil,
         let expiry = parser.date(from: expires_at) ?? fractions.date(from: expires_at),
         let binding = parser.date(from: bind_expires_at) ?? fractions.date(from: bind_expires_at),
         expiry < binding, expiry > Date(),

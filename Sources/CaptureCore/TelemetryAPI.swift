@@ -14,7 +14,9 @@ enum TelemetryAPI: String {
     let limit = self == .report ? 4096 : self == .crash ? 262144 : 32768
     guard body.count <= limit else { throw URLError(.dataLengthExceedsMaximum) }
     let url = URL(string: "https://\(Self.host)/api/telemetry/v1/" + rawValue)!
-    var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: self == .report ? 2 : 10)
+    // Feedback may include up to 45 seconds of server-side image verification.
+    let timeout: TimeInterval = self == .feedback ? 60 : self == .report ? 2 : 10
+    var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
     request.httpMethod = "POST"
     request.httpBody = body
     request.setValue("application/json", forHTTPHeaderField: "Content-Type")

@@ -3,12 +3,11 @@ import ImageIO
 import UniformTypeIdentifiers
 
 public enum FeedbackError: LocalizedError, Sendable, Equatable {
-  case offline, empty, content, email, count, size, dimensions, image, confirmation
+  case empty, content, email, count, size, dimensions, image, confirmation
   case busy, retryLater, credentials, upload, invalid, conflict, uncertain, unavailable
 
   public var errorDescription: String? {
     switch self {
-    case .offline: return "反馈服务尚未开放，内容仅在本机预览。"
     case .empty: return "请填写反馈内容或添加图片。"
     case .content: return "正文限 2000 个字符，请移除特殊控制字符。"
     case .email: return "请填写一个有效邮箱，或留空。"

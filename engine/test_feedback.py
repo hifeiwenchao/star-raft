@@ -1,4 +1,4 @@
-"""The live feedback endpoint is deliberately unavailable. All responses here are local."""
+"""Exercise the feedback client without writing real feedback or uploading files."""
 import io
 import json
 import threading
@@ -14,7 +14,7 @@ from portable import feedback as fb
 
 TOKEN = 'https://api.feiwenchao.com/api/telemetry/v1/oss_token'
 SUBMIT = 'https://api.feiwenchao.com/api/telemetry/v1/feedback/submit'
-BUCKET = 'https://inbox.example.test'
+BUCKET = 'https://star-raft.oss-cn-hangzhou.aliyuncs.com'
 RECEIPT = 'f0e4b8bd-6622-4180-b1cb-b324194bd39a'
 
 
@@ -44,13 +44,47 @@ class FeedbackTests(unittest.TestCase):
     def setUp(self):
         self.image = fb.prepare_image(image_bytes())
 
-    def test_offline_gate_precedes_upload_and_submit(self):
+    @patch('http.client.HTTPSConnection')
+    def test_default_transport_posts_text_and_reads_receipt(self, connect):
+        response = connect.return_value.getresponse.return_value
+        response.status, _, response.read.return_value = reply(feedback_id=RECEIPT)
+        item = fb.Submission(fb.Draft(content='建议保留上次的工作区'))
+        connect.assert_not_called()
+        self.assertEqual(item.submit(), RECEIPT)
+        self.assertEqual(item.submit(), RECEIPT)
+        self.assertEqual(connect.call_count, 1)
+        self.assertEqual(connect.call_args.args, ('api.feiwenchao.com',))
+        method, path, body, headers = connect.return_value.request.call_args.args
+        self.assertEqual((method, path), ('POST', '/api/telemetry/v1/feedback/submit'))
+        self.assertEqual(headers['Content-Type'], 'application/json')
+        self.assertEqual(json.loads(body), dict(app_id='star-raft', request_id=item.request_id,
+                                                content='建议保留上次的工作区'))
+
+    @patch('http.client.HTTPSConnection')
+    def test_default_transport_uploads_only_after_confirmation(self, connect):
         self.assertIn('90 天', fb.PRIVACY)
         self.assertIn('无需登录', fb.PRIVACY)
-        with patch('http.client.HTTPSConnection', side_effect=AssertionError('network is disabled')):
-            for draft in (fb.Draft(content='example'), fb.Draft(images=(self.image,))):
-                with self.assertRaisesRegex(fb.FeedbackError, '尚未开放'):
-                    fb.Submission(draft).submit(confirmed=True)
+        item = fb.Submission(fb.Draft(images=(self.image,)))
+        with self.assertRaises(fb.FeedbackError):
+            item.submit()
+        connect.assert_not_called()
+        grant = form()
+        response = connect.return_value.getresponse.return_value
+        response.status = 200
+        response.read.side_effect = [reply(uploads=[grant])[2], reply(feedback_id=RECEIPT)[2]]
+        upload = unittest.mock.Mock(status=201)
+        connect.return_value.getresponse.side_effect = [response, upload, response]
+        self.assertEqual(item.submit(confirmed=True), RECEIPT)
+        self.assertEqual([call.args[0] for call in connect.call_args_list],
+                         ['api.feiwenchao.com', 'star-raft.oss-cn-hangzhou.aliyuncs.com', 'api.feiwenchao.com'])
+        requests = [call.args for call in connect.return_value.request.call_args_list]
+        self.assertEqual([args[:2] for args in requests],
+                         [('POST', '/api/telemetry/v1/oss_token'), ('POST', '/'),
+                          ('POST', '/api/telemetry/v1/feedback/submit')])
+        self.assertIn(self.image.data, requests[1][2])
+        self.assertEqual(json.loads(requests[2][2]), dict(app_id='star-raft', request_id=item.request_id,
+                                                          upload_ids=[grant['upload_id']]))
+        self.assertGreater(connect.call_args.kwargs['timeout'], 45)
 
     def test_validate_text_and_email(self):
         for args in ({}, {'content': ' \t\n '}, {'content': '好' * 2001}, {'content': 'a\x00b'},
@@ -194,6 +228,8 @@ class FeedbackTests(unittest.TestCase):
         for override in (dict(upload_url='http://example.test'), dict(upload_url='https://user:pw@example.com'),
                          dict(upload_url=BUCKET + '/?private'), dict(upload_id='bad'), dict(fields={}),
                          dict(upload_url='https://api.feiwenchao.com.'), dict(upload_url='https://127.0.0.1'),
+                         dict(upload_url='https://other.oss-cn-hangzhou.aliyuncs.com'),
+                         dict(upload_url=BUCKET + '.example.com'),
                          dict(expires_at='2020-01-01T00:00:00Z')):
             def send(url, data, mime):
                 self.assertEqual(url, TOKEN)

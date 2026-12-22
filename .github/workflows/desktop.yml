@@ -33,7 +33,7 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y xvfb xauth
       - name: Install build tools
         run: python -m pip install pyinstaller==6.16.0 pycryptodome==3.23.0 Pillow==13.0.0
-      - name: Test telemetry and offline feedback
+      - name: Test telemetry and feedback submission
         run: python -m unittest engine.test_telemetry engine.test_crash engine.test_feedback
       - name: Build and exercise packaged desktop and proxy
         run: python scripts/build-portable.py

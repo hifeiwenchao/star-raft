@@ -29,7 +29,7 @@ def verify_privacy_ui(app):
 
 
 def verify_feedback_ui(app):
-    """Exercise packaged Pillow codecs, draft editing, thumbnails and the offline gate."""
+    """Check submission eligibility and packaged Pillow codecs without sending feedback."""
     import io
     from PIL import Image
     from portable import feedback
@@ -40,18 +40,18 @@ def verify_feedback_ui(app):
         raise RuntimeError('空草稿不应显示错误或允许提交')
     panel.content.insert('1.0', '问题描述')
     panel.email.set('invalid')
-    if not panel.status.winfo_manager() or not panel.message.get():
-        raise RuntimeError('邮箱格式错误时应显示提示')
+    if not panel.status.winfo_manager() or not panel.message.get() or not panel.send_button.instate(['disabled']):
+        raise RuntimeError('邮箱格式错误时应显示提示并禁止提交')
     panel.email.set('example@example.com')
-    if panel.status.winfo_manager():
-        raise RuntimeError('修正邮箱后应收起提示')
+    if panel.status.winfo_manager() or panel.send_button.instate(['disabled']):
+        raise RuntimeError('修正邮箱后应收起提示并允许提交纯文字')
     for fmt in ('PNG', 'JPEG', 'WEBP'):
         buf = io.BytesIO()
         Image.new('RGB', (40, 24), 'red').save(buf, fmt)
         panel.add_images([feedback.prepare_image(buf.getvalue())])
     panel.window.update_idletasks()
-    if len(panel.draft().images) != 3 or not panel.send_button.instate(['disabled']):
-        raise RuntimeError('反馈图片或上线前提交限制异常')
+    if len(panel.draft().images) != 3 or panel.send_button.instate(['disabled']):
+        raise RuntimeError('应允许提交图文反馈')
     if not panel.add.instate(['disabled']) or panel.message.get():
         raise RuntimeError('添加三张图片后应禁用添加按钮且不提示错误')
     if panel.window.winfo_reqheight() > empty_height + panel.tiles.winfo_reqheight():
@@ -64,8 +64,13 @@ def verify_feedback_ui(app):
     panel.remove(1)
     if len(panel.draft().images) != 2 or panel.draft().content != '问题描述':
         raise RuntimeError('移除反馈图片失败')
+    panel.content.delete('1.0', 'end')
+    panel.refresh()
+    if panel.send_button.instate(['disabled']):
+        raise RuntimeError('应允许只提交图片')
     panel.reset()
-    if panel.images or panel.message.get() or panel.email.get() or panel.content.get('1.0', 'end-1c'):
+    if (not panel.send_button.instate(['disabled']) or panel.images or panel.message.get()
+            or panel.email.get() or panel.content.get('1.0', 'end-1c')):
         raise RuntimeError('新建反馈未清除旧内容')
     panel.email.set('user@example.com')
     panel.content.insert('1.0', 'temporary draft')

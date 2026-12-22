@@ -4,7 +4,7 @@ import XCTest
 
 private let submitURL = "https://api.feiwenchao.com/api/telemetry/v1/feedback/submit"
 private let tokenURL = "https://api.feiwenchao.com/api/telemetry/v1/oss_token"
-private let inboxURL = "https://inbox.example.test"
+private let inboxURL = "https://star-raft.oss-cn-hangzhou.aliyuncs.com"
 private let receipt = "f0e4b8bd-6622-4180-b1cb-b324194bd39a"
 
 private actor Server {
@@ -52,15 +52,15 @@ final class FeedbackTests: XCTestCase {
     return try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
   }
 
-  func testClosedByDefaultBeforeAnyUploadOrSubmit() async throws {
+  func testImagesRequireConfirmationBeforeAnyRequest() async throws {
     XCTAssertTrue(FeedbackDraft.privacy.contains("90 天"))
     XCTAssertTrue(FeedbackDraft.privacy.contains("无需登录"))
-    XCTAssertFalse(FeedbackSubmission.isAvailable)
-    guard !FeedbackSubmission.isAvailable else { return }
-    for draft in try [FeedbackDraft(content: "test"), FeedbackDraft(images: [image()])] {
-      do { _ = try await FeedbackSubmission(draft).submit(confirmed: true); XCTFail() }
-      catch { XCTAssertEqual(error as? FeedbackError, .offline) }
-    }
+    let server = Server([])
+    let operation = FeedbackSubmission(try FeedbackDraft(images: [image()]), send: { try await server.send($0) })
+    do { _ = try await operation.submit(); XCTFail() }
+    catch { XCTAssertEqual(error as? FeedbackError, .confirmation) }
+    let requests = await server.requests
+    XCTAssertTrue(requests.isEmpty)
   }
 
   func testValidationCountsUnicodeScalarsAndChecksOptionalMail() throws {
@@ -169,6 +169,8 @@ final class FeedbackTests: XCTestCase {
     let requests = await server.requests
     XCTAssertEqual(requests.map { $0.url?.absoluteString }, [tokenURL, inboxURL, submitURL, submitURL])
     let last = try XCTUnwrap(requests.last)
+    // The server can spend up to 45 seconds verifying uploaded images.
+    XCTAssertGreaterThan(last.timeoutInterval, 45)
     XCTAssertEqual(Set(try fields(last).keys), ["app_id", "request_id", "upload_ids"])
     XCTAssertEqual(Set(requests.suffix(2).compactMap(\.httpBody)).count, 1)
   }
@@ -197,6 +199,7 @@ final class FeedbackTests: XCTestCase {
   func testMalformedAndExpiredGrantsNeverUpload() async throws {
     let id = UUID().uuidString.lowercased()
     for item in [form("bad"), form(id, url: "http://example.test"), form(id, url: "https://u:p@example.com"),
+                 form(id, url: "https://other.oss-cn-hangzhou.aliyuncs.com"), form(id, url: inboxURL + ".example.com"),
                  form(id, url: inboxURL + "/?private"), form(id, expiry: -1),
                  form(id, url: "https://api.feiwenchao.com."), form(id, url: "https://127.0.0.1")] {
       let server = Server([try reply(["uploads": [item]])])

@@ -25,9 +25,9 @@ Windows 和 Linux 在「帮助 → 检查更新」中操作。下载并校验后
 
 ## 意见反馈
 
-在 macOS、Windows 和 Linux 选择「帮助 → 意见反馈」。可以描述问题、提出建议，或只添加图片。邮箱选填。**在线提交尚未开放**，当前可以在本机预览图片、移除图片、复制正文。关闭窗口会清除草稿，后续不会自动补发。
+在 macOS、Windows 和 Linux 选择「帮助 → 意见反馈」。填写文字或添加图片，邮箱选填。点击「提交反馈」后，星舟将反馈发送至服务器。提交成功后可复制回执编号。关闭窗口会清除本机草稿，后续不会自动补发。
 
-最多添加 3 张静态 PNG、JPEG 或 WebP，每张不超过 5 MiB。星舟在本机重新编码图片，去除原文件的元数据。请自行遮挡画面中的账号、凭据和个人信息。详见[使用指南](docs/GUIDE.md#意见反馈)。
+最多添加 3 张静态 PNG、JPEG 或 WebP，每张不超过 5 MiB。选图时只在本机预览和去除元数据，确认图片可以公开展示后才上传。持有公开链接的人无需登录即可查看图片，请提前遮挡账号、凭据和个人信息。详见[使用指南](docs/GUIDE.md#意见反馈)。
 
 ## 隐私与诊断
 
@@ -76,7 +76,7 @@ Windows 和 Linux 在「帮助 → 检查更新」中操作。下载并校验后
 
 Windows 和 Linux 可用带 Tk 的 Python 3.12 环境安装 mitmproxy 12.3.1、pycryptodome 3.23.0 和 Pillow 13.0.0 后执行 `python -m portable.app`。在目标系统运行 `python scripts/build-portable.py` 可构建独立分发包，需要 PyInstaller 6.16.0，Linux 无图形环境时还需要 Xvfb 和 xauth。
 
-上报接口、反馈提交流程和开放条件见[客户端接入说明](docs/TELEMETRY.md)。
+上报接口、反馈提交流程和重试规则见[客户端接入说明](docs/TELEMETRY.md)。
 
 macOS 原生版需要 Xcode / Swift 5.9+ 和 Conda。在项目根目录执行：
 

@@ -15,13 +15,10 @@ from PIL import Image, ImageOps
 
 from portable.telemetry import API_HOST, APP_ID, api_post, send_https
 
-# Enable only after the submit endpoint and attachment binding are deployed.
-SUBMISSION_ENABLED = False
 BASE = 'https://' + API_HOST + '/api/telemetry/v1/'
 TOKEN = BASE + 'oss_token'
 SUBMIT = BASE + 'feedback/submit'
 MAX_BYTES = 5 << 20
-OFFLINE = '反馈服务尚未开放，内容仅在本机预览。'
 PRIVACY = ('图片将通过公开链接展示，拿到链接的人无需登录即可查看。请先遮挡账号、密钥和个人信息。'
            '邮箱选填，仅用于联系。反馈和图片保留 90 天，下架后也无法收回他人已保存的副本。')
 
@@ -162,14 +159,13 @@ def _url(value):
         raise ValueError
     parsed = urlsplit(value)
     if (not parsed.hostname or not _valid_domain(parsed.hostname)
-            or parsed.hostname in (API_HOST, 'www.feiwenchao.com', 'feiwenchao.com')):
+            or not re.fullmatch(re.escape(APP_ID) + r'\.oss-[a-z][a-z0-9]*(?:-[a-z0-9]+)+\.aliyuncs\.com',
+                                parsed.hostname)):
         raise ValueError
     return parsed.hostname
 
 
 def _send(url, body, content_type):
-    if not SUBMISSION_ENABLED:
-        raise FeedbackError(OFFLINE)
     if url in (TOKEN, SUBMIT):
         return api_post(url[len(BASE):], body)
     return send_https(_url(url), '/', body, content_type, 30)

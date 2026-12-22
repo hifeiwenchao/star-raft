@@ -30,8 +30,6 @@ class FeedbackPanel:
         row = ttk.Frame(panel)
         row.pack(fill='x', pady=(6, 10))
         ttk.Label(row, text='反馈类型').pack(side='left', padx=(0, 14))
-        if not feedback.SUBMISSION_ENABLED:
-            ttk.Label(row, text='仅本机预览').pack(side='right')
         self.controls = []
         for value, name in [('bug', '问题'), ('suggestion', '建议'), ('other', '其他')]:
             radio = ttk.Radiobutton(row, text=name, value=value, variable=self.category, command=self.edited)
@@ -120,7 +118,7 @@ class FeedbackPanel:
         self.copy_button.configure(text='复制回执' if receipt else '复制正文',
                                    state='normal' if receipt or text.strip() else 'disabled')
         self.close_button.configure(text='停止' if self.busy else '关闭')
-        can_send = feedback.SUBMISSION_ENABLED and not self.busy and not receipt
+        can_send = not self.busy and not receipt
         if self.operation and self.operation.conflict:
             can_send = False
         try:
@@ -205,7 +203,7 @@ class FeedbackPanel:
             ttk.Button(self.tiles, text=f'移除图片 {i+1}', command=lambda index=i: self.remove(index)).grid(row=1, column=i)
 
     def send(self):
-        if self.busy or not feedback.SUBMISSION_ENABLED:
+        if self.busy or (self.operation and (self.operation.receipt or self.operation.conflict)):
             return
         try:
             draft = self.draft()

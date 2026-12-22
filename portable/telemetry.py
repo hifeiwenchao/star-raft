@@ -29,8 +29,9 @@ def send_https(host, path, body, content_type, timeout):
 
 
 def api_post(endpoint, body):
+    # The server may spend up to 45 seconds verifying feedback images.
     maximum, timeout = {'report': (4096, 2), 'crash': (262144, 10),
-                        'oss_token': (32768, 10), 'feedback/submit': (32768, 10)}[endpoint]
+                        'oss_token': (32768, 10), 'feedback/submit': (32768, 60)}[endpoint]
     if len(body) > maximum:
         raise ValueError('请求体积超过限制')
     return send_https(API_HOST, '/api/telemetry/v1/' + endpoint, body, 'application/json', timeout)
