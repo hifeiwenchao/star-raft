@@ -225,6 +225,8 @@ class FeedbackTests(unittest.TestCase):
                          dict(upload_url='https://api.feiwenchao.com.'), dict(upload_url='https://127.0.0.1'),
                          dict(upload_url='https://other.oss-cn-hangzhou.aliyuncs.com'),
                          dict(upload_url=BUCKET + '.example.com'),
+                         dict(expires_at=form()['expires_at'].replace('Z', '+00:00')),
+                         dict(bind_expires_at=form()['bind_expires_at'].replace('Z', '+00:00')),
                          dict(expires_at='2020-01-01T00:00:00Z')):
             def send(url, data, mime):
                 self.assertEqual(url, TOKEN)
@@ -266,6 +268,67 @@ class FeedbackTests(unittest.TestCase):
         with self.assertRaises(fb.FeedbackError):
             item.submit()
         self.assertIsNone(item.pending)
+
+    def test_correcting_422_keeps_request_and_only_uploads_replaced_image(self):
+        a, b, c = form(), form(), form()
+        responses = [reply(uploads=[a, b]), (201, None, b''), (201, None, b''), (422, None, b''),
+                     reply(uploads=[c]), (201, None, b''), reply(feedback_id=RECEIPT)]
+        calls = []
+
+        def send(url, data, mime):
+            if url != BUCKET:
+                calls.append(json.loads(data))
+            return responses.pop(0)
+
+        old = fb.Draft(content='旧内容', images=(fb.prepare_image(image_bytes()), self.image))
+        item = fb.Submission(old, send=send)
+        with self.assertRaises(fb.FeedbackError):
+            item.submit()
+        revised = fb.Draft(content='新内容', images=(self.image, fb.prepare_image(image_bytes())))
+        self.assertEqual(item.submit(draft=revised), RECEIPT)
+        self.assertEqual(len(calls[2]['files']), 1)
+        self.assertEqual({v['request_id'] for v in calls}, {item.request_id})
+        self.assertEqual(calls[-1]['upload_ids'], [b['upload_id'], c['upload_id']])
+        self.assertEqual(calls[-1]['content'], '新内容')
+
+    def test_uncertain_then_422_still_replays_exact_submit_after_expiry(self):
+        a = form()
+        responses = [reply(uploads=[a]), (201, None, b''), (503, None, b''), (422, None, b''),
+                     reply(feedback_id=RECEIPT)]
+        calls = []
+
+        def send(url, data, mime):
+            calls.append((url, data))
+            return responses.pop(0)
+
+        item = fb.Submission(fb.Draft(images=(self.image,)), send=send)
+        cancel = threading.Event()
+        with patch.object(cancel, 'wait', return_value=False), self.assertRaises(fb.FeedbackError):
+            item.submit(cancel=cancel)
+        self.assertIsNotNone(item.pending)
+        with patch('portable.feedback.time.time', return_value=time.time()+3600):
+            self.assertEqual(item.submit(), RECEIPT)
+        self.assertEqual([c[0] for c in calls], [TOKEN, BUCKET, SUBMIT, SUBMIT, SUBMIT])
+        self.assertEqual(len(set(calls[2:])), 1)
+
+    def test_reserve_verification_time_and_renew_only_earliest_binding(self):
+        a, b, c = form(), form(), form()
+        responses = [reply(uploads=[a, b]), (201, None, b''), (201, None, b''), (422, None, b''),
+                     reply(uploads=[c]), (201, None, b''), reply(feedback_id=RECEIPT)]
+        calls = []
+
+        def send(url, data, mime):
+            if url != BUCKET:
+                calls.append(json.loads(data))
+            return responses.pop(0)
+
+        item = fb.Submission(fb.Draft(images=(self.image, self.image)), send=send)
+        with self.assertRaises(fb.FeedbackError):
+            item.submit()
+        item.uploaded[0] = (a['upload_id'], time.time() + 40)
+        self.assertEqual(item.submit(), RECEIPT)
+        self.assertEqual(len(calls[2]['files']), 1)
+        self.assertEqual(calls[-1]['upload_ids'], [c['upload_id'], b['upload_id']])
 
     def test_rate_limit_and_cancel(self):
         attempts = []

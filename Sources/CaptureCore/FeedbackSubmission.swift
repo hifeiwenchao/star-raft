@@ -5,7 +5,9 @@ public actor FeedbackSubmission {
   typealias Send = @Sendable (URLRequest) async throws -> TelemetryAPI.Response
   private let send: Send
   private let sleep: @Sendable (Int) async throws -> Void
-  private let draft: FeedbackDraft
+  private var draft: FeedbackDraft
+  // Allow 45 seconds for verification plus network and database time.
+  private let bindingMargin: TimeInterval = 60
   private let id = UUID().uuidString.lowercased()
   private var uploaded: [Int: (id: String, until: Date)] = [:]
   private var pending: URLRequest?
@@ -28,7 +30,19 @@ public actor FeedbackSubmission {
     self.sleep = sleep
   }
 
-  public func submit() async throws -> String {
+  private func revise(_ updated: FeedbackDraft) {
+    // Match retained images by identity, even if deleting a tile changed their positions.
+    var remaining = uploaded
+    uploaded.removeAll()
+    for (index, image) in updated.images.enumerated() {
+      if let prior = remaining.keys.first(where: { draft.images[$0].id == image.id }) {
+        uploaded[index] = remaining.removeValue(forKey: prior)
+      }
+    }
+    draft = updated
+  }
+
+  public func submit(draft updated: FeedbackDraft? = nil) async throws -> String {
     if let receipt { return receipt }
     guard !busy else { throw FeedbackError.busy }
     guard !conflict else { throw FeedbackError.conflict }
@@ -38,6 +52,7 @@ public actor FeedbackSubmission {
     try Task.checkCancellation()
     let retrying = pending != nil
     if !retrying {
+      if let updated { revise(updated) }
       try await uploadMissing()
       try Task.checkCancellation()
       var fields: [String: Any] = ["app_id": TelemetryAPI.appID, "request_id": id]
@@ -45,9 +60,9 @@ public actor FeedbackSubmission {
       if !draft.email.isEmpty { fields["email"] = draft.email }
       if draft.category != .other { fields["category"] = draft.category.rawValue }
       if !draft.images.isEmpty {
-        let now = Date()
+        let deadline = Date(timeIntervalSinceNow: bindingMargin)
         fields["upload_ids"] = try draft.images.indices.map { index -> String in
-          guard let item = uploaded[index], item.until > now else { throw FeedbackError.credentials }
+          guard let item = uploaded[index], item.until > deadline else { throw FeedbackError.credentials }
           return item.id
         }
       }
@@ -56,14 +71,13 @@ public actor FeedbackSubmission {
     guard let pending else { throw FeedbackError.invalid }
     let data = try await request(pending, submitting: true, retrying: retrying)
     struct Receipt: Decodable { let feedback_id: String }
-    guard let reply = try? JSONDecoder().decode(Reply<Receipt>.self, from: data),
-      reply.code == 0, TelemetryAPI.validID(reply.data.feedback_id) else { throw FeedbackError.uncertain }
+    guard TelemetryAPI.accepted(data), let reply = try? JSONDecoder().decode(Reply<Receipt>.self, from: data),
+      TelemetryAPI.validID(reply.data.feedback_id) else { throw FeedbackError.uncertain }
     receipt = reply.data.feedback_id
     return reply.data.feedback_id
   }
 
   private struct Reply<Payload: Decodable>: Decodable {
-    let code: Int
     let data: Payload
   }
 
@@ -87,7 +101,7 @@ public actor FeedbackSubmission {
         conflict = true
         throw FeedbackError.conflict
       case 429, 500...599:
-        let seconds = max(0, Int(retry ?? "") ?? (status == 429 ? 60 : 0))
+        let seconds = TelemetryAPI.retrySeconds(retry, fallback: status == 429 ? 60 : 0)
         retryAt = Date(timeIntervalSinceNow: Double(seconds))
         let wait = max(attempt == 0 ? 5 : 30, seconds)
         guard submitting, attempt < 2, Double(wait) < retryDeadline.timeIntervalSinceNow else {
@@ -97,12 +111,9 @@ public actor FeedbackSubmission {
         guard Date() < retryDeadline else { throw FeedbackError.retryLater }
       case 400, 403, 404, 413, 415, 422:
         // A gateway refusal on a retry cannot tell us whether the first submit was saved.
-        if submitting && (retrying || attempt > 0) && status != 422 { throw FeedbackError.uncertain }
+        if submitting && (retrying || attempt > 0) { throw FeedbackError.uncertain }
         pending = nil
-        if status == 422 && submitting {
-          uploaded.removeAll()
-          throw FeedbackError.invalid
-        }
+        if status == 422 && submitting { throw FeedbackError.invalid }
         throw submitting ? FeedbackError.unavailable : FeedbackError.upload
       default: throw submitting ? FeedbackError.uncertain : FeedbackError.credentials
       }
@@ -125,6 +136,7 @@ public actor FeedbackSubmission {
         let host = url.host?.lowercased(), FeedbackDraft.validDomain(host),
         host.hasPrefix(TelemetryAPI.appID + "."),
         host.dropFirst(TelemetryAPI.appID.count + 1).wholeMatch(of: #/oss-[a-z][a-z0-9]*(?:-[a-z0-9]+)+\.aliyuncs\.com/#) != nil,
+        expires_at.hasSuffix("Z"), bind_expires_at.hasSuffix("Z"),
         let expiry = parser.date(from: expires_at) ?? fractions.date(from: expires_at),
         let binding = parser.date(from: bind_expires_at) ?? fractions.date(from: bind_expires_at),
         expiry < binding, expiry > Date(),
@@ -157,8 +169,8 @@ public actor FeedbackSubmission {
   }
 
   private func uploadMissing() async throws {
-    let now = Date()
-    uploaded = uploaded.filter { $0.value.until > now }
+    let deadline = Date(timeIntervalSinceNow: bindingMargin)
+    uploaded = uploaded.filter { $0.value.until > deadline }
     let missing = draft.images.indices.filter { uploaded[$0] == nil }
     guard !missing.isEmpty else { return }
     let files: [[String: Any]] = missing.map { index in
@@ -168,8 +180,8 @@ public actor FeedbackSubmission {
     let body = try JSONSerialization.data(withJSONObject: ["app_id": TelemetryAPI.appID,
       "scene": "feedback_screenshot", "request_id": id, "files": files])
     let data = try await request(TelemetryAPI.upload.request(body), submitting: false)
-    guard let reply = try? JSONDecoder().decode(Reply<Uploads>.self, from: data),
-      reply.code == 0, reply.data.uploads.count == missing.count else { throw FeedbackError.credentials }
+    guard TelemetryAPI.accepted(data), let reply = try? JSONDecoder().decode(Reply<Uploads>.self, from: data),
+      reply.data.uploads.count == missing.count else { throw FeedbackError.credentials }
     let forms = reply.data.uploads
     var identifiers = Set(uploaded.values.map(\.id))
     let grants = try zip(missing, forms).map { index, form in

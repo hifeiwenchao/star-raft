@@ -31,23 +31,41 @@ class TelemetryTests(unittest.TestCase):
             self.assertFalse({'Authorization', 'Cookie'} & headers.keys())
 
     @patch('portable.telemetry.post', return_value=(200, None, b'{"code":0}'))
-    def test_startup_needs_explicit_consent_even_after_upgrade(self, post):
+    def test_startup_is_automatic_even_after_upgrade(self, post):
         for flag in (None, b'yes', b'no'):
             if flag:
                 self.client.directory.mkdir(exist_ok=True)
                 (self.client.directory / 'enabled').write_bytes(flag)
-            self.assertFalse(StartupReport(self.root).report('1.0.0'))
-            self.assertFalse(self.client.id_path.exists())
+            self.assertTrue(StartupReport(self.root).report('1.0.0'))
+            self.assertTrue(self.client.id_path.exists())
+        self.assertEqual(post.call_count, 3)
+        self.assertFalse((self.client.directory / 'startup.enabled').exists())
+
+    @patch('portable.telemetry.threading.Thread')
+    def test_one_background_event_per_process(self, thread):
+        self.client.launch('1.0.0')
+        self.client.launch('1.0.0')
+        thread.assert_called_once_with(target=self.client.report, args=('1.0.0',), daemon=True)
+        thread.return_value.start.assert_called_once()
+
+    @patch('portable.telemetry.post')
+    def test_unusable_installation_prevents_reporting(self, post):
+        self.client.directory.mkdir()
+        self.client.id_path.write_bytes(b'invalid')
+        self.assertFalse(self.client.report('1.0.0'))
+        self.assertEqual(self.client.id_path.read_bytes(), b'invalid')
+        with patch.object(self.client, 'installation', side_effect=OSError):
+            self.assertFalse(self.client.report('1.0.0'))
         post.assert_not_called()
 
     @patch('portable.telemetry.post')
     def test_identity(self, post):
-        self.client.set_enabled(True)
         post.return_value = (200, None, b'{"code":0}')
         for version in ['1.0.0', '1.1.0']:
             self.assertTrue(StartupReport(self.root).report(version))
         a, b = [json.loads(call.args[0]) for call in post.call_args_list]
-        self.assertEqual(set(a), {'app_id', 'event', 'version', 'os', 'installation_id', 'event_id'})
+        self.assertEqual(set(a), {'app_id', 'event', 'version', 'os', 'installation_id', 'event_id', 'timestamp'})
+        self.assertIs(type(a['timestamp']), int)
         self.assertEqual((a['app_id'], a['event']), ('star-raft', 'startup'))
         self.assertEqual(a['installation_id'], b['installation_id'])
         self.assertNotEqual(a['event_id'], b['event_id'])
@@ -59,7 +77,6 @@ class TelemetryTests(unittest.TestCase):
         value = self.client.installation()
         self.client.id_path.rename(self.client.legacy_id)
         (self.client.directory / 'enabled').write_bytes(b'no')
-        StartupReport(self.root).set_enabled(True)
         self.assertTrue(StartupReport(self.root).report('1.0.0'))
         self.assertEqual(json.loads(post.call_args.args[0])['installation_id'], value)
 
@@ -70,7 +87,6 @@ class TelemetryTests(unittest.TestCase):
 
     @patch('portable.telemetry.post')
     def test_retry_identity_and_limit(self, post):
-        self.client.set_enabled(True)
         post.side_effect = [(429, '60', b''), TimeoutError(), (503, None, b'')]
         with patch.object(self.client.cancel, 'wait', return_value=False) as wait:
             self.assertFalse(self.client.report('1.0.0'))
@@ -80,7 +96,6 @@ class TelemetryTests(unittest.TestCase):
 
     @patch('portable.telemetry.post')
     def test_terminal_responses_and_cancellation(self, post):
-        self.client.set_enabled(True)
         for status in (200, 302, 403, 404, 422, 429):
             post.return_value = (status, '86400', b'{"code":1}')
             self.assertFalse(self.client.report('1.0.0'))
@@ -90,24 +105,13 @@ class TelemetryTests(unittest.TestCase):
             self.assertFalse(self.client.report('1.0.0'))
         self.assertEqual(post.call_count, 7)
 
-    @patch('portable.telemetry.post', return_value=(503, None, b''))
-    def test_rapid_reenable_never_revives_pending_event(self, post):
+    @patch('portable.telemetry.post')
+    def test_crash_decisions_do_not_affect_startup_or_backoff(self, post):
         crashes = crash.CrashReporter(self.root, '1.2.3')
-        crashes.set_enabled(True)
-        self.assertFalse(self.client.enabled)
-        self.client.set_enabled(True)
-        same_install = StartupReport(self.root)
-
-        def toggle(_):
-            self.client.set_enabled(False)
-            self.client.set_enabled(True)
-
-        with patch.object(same_install.cancel, 'wait', side_effect=toggle):
-            self.assertFalse(same_install.report('1.2.3'))
-        self.assertEqual(post.call_count, 1)
-        self.assertTrue(crashes.enabled)
         crashes.set_enabled(False)
-        self.assertTrue(same_install.enabled)
-        self.assertEqual(same_install.installation(), crashes.identity.installation())
-        self.client.set_enabled(False)
-        self.assertFalse(same_install.enabled)
+        post.side_effect = [(429, 'invalid', b''), (503, 'NaN', b''), (200, None, b'{"code":0}')]
+        with patch.object(self.client.cancel, 'wait', return_value=False) as wait:
+            self.assertTrue(self.client.report('1.2.3'))
+        self.assertEqual([int(c.args[0]) for c in wait.call_args_list], [5, 30])
+        self.assertEqual(self.client.installation(), crashes.identity.installation())
+        self.assertFalse(crashes.enabled)

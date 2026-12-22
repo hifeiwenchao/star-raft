@@ -9,7 +9,7 @@ import threading
 import time
 import uuid
 
-from portable.telemetry import APP_ID, StartupReport, api_post, enable, read_grant
+from portable.telemetry import APP_ID, StartupReport, accepted, api_post, retry_seconds
 
 MODULES = ('__main__', 'portable.app', 'portable.runtime', 'portable.live', 'portable.live_ui',
            'portable.session', 'portable.filters', 'portable.capture_model', 'portable.update_ui',
@@ -22,15 +22,6 @@ OS_NAME = {'win32': 'windows', 'linux': 'linux', 'darwin': 'macos'}.get(sys.plat
 
 def post(body):
     return api_post('crash', body)
-
-
-def accepted(data):
-    try:
-        value = json.loads(data)
-        return (isinstance(value, dict) and type(value.get('code')) is int and value['code'] == 0
-                and value.get('message') == 'ok' and 'data' in value and value['data'] is None)
-    except (ValueError, RecursionError):
-        return False
 
 
 def location(trace):
@@ -81,103 +72,168 @@ def safe_entry(entry):
         return False
 
 
+def write_json(path, value):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temp:
+        name = temp.name
+        temp.write(json.dumps(value, separators=(',', ':')).encode())
+    try:
+        os.replace(name, path)
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+
+
 class CrashReporter:
     def __init__(self, directory, version):
         self.identity = StartupReport(directory)
         self.file = self.identity.directory / 'crashes.json'
-        self.disabled_file = self.identity.directory / 'crashes.disabled'
-        self.permission = self.identity.directory / 'crashes.enabled'
-        self.grant = None
+        self.permission = self.identity.directory / 'crash-consent.json'
+        self.decision = None
         self.version = version
-        self.enabled = False
+        self.started = False
         self.lock = threading.RLock()
         self.cancel = threading.Event()
         self.worker = None
         self.eligible = set()
-        self.reset()
+        self.state = dict(events=[], attempts=[], retry=0)
+
+    @property
+    def enabled(self):
+        return self.decision is not None and self.decision['allowed']
+
+    def read_decision(self, installation):
+        try:
+            if self.permission.stat().st_size > 4096:
+                return None
+            value = json.loads(self.permission.read_bytes())
+            denied = value.get('declined_at')
+            if (value['app_id'] == APP_ID and value['installation_id'] == installation
+                    and type(value['allowed']) is bool
+                    and (denied is None or (not value['allowed'] and type(denied) is int and denied >= 0))
+                    and str(uuid.UUID(value['grant'], version=4)) == value['grant']):
+                return value
+        except (FileNotFoundError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            pass
+        return None
+
+    def current(self):
+        try:
+            return (self.decision is not None
+                    and self.identity.id_path.read_text(encoding='ascii') == self.decision['installation_id']
+                    and self.read_decision(self.decision['installation_id']) == self.decision)
+        except (OSError, ValueError):
+            return False
 
     @property
     def authorized(self):
-        return self.enabled and self.grant is not None and read_grant(self.permission) == self.grant
-
-    def reset(self):
-        self.state = dict(events=[], attempts=[], retry=0)
-        self.eligible.clear()
+        return self.enabled and self.current()
 
     def save(self):
-        with tempfile.NamedTemporaryFile(dir=self.file.parent, delete=False) as temp:
-            name = temp.name
-            temp.write(json.dumps(dict(self.state, grant=str(self.grant)), separators=(',', ':')).encode())
-        try:
-            os.replace(name, self.file)
-        finally:
-            if os.path.exists(name):
-                os.unlink(name)
-
-    def set_enabled(self, enabled):
-        with self.lock:
-            if self.enabled == enabled:
-                return
-            if enabled:
-                self.identity.installation()
-                self.reset()
-                self.grant = uuid.uuid4()
-                self.save()
-                self.disabled_file.unlink(missing_ok=True)
-                enable(self.permission, self.grant)
-                self.cancel = threading.Event()
-                self.enabled = True
-                return
-            self.permission.unlink(missing_ok=True)
-            self.grant = None
-            self.enabled = False
-            self.cancel.set()
-            self.worker = None
-            self.reset()
-            self.file.unlink(missing_ok=True)
+        if not self.current():
+            raise OSError('本机诊断设置已变更')
+        write_json(self.file, dict(self.state, grant=self.decision['grant']))
 
     def prune(self, now):
         events = self.state['events']
         events[:] = [e for e in events if now-604800 <= e['body']['timestamp'] <= now+300][-20:]
         self.eligible.intersection_update(e['body']['event_id'] for e in events)
-        self.state['attempts'] = [t for t in self.state['attempts'] if t >= now-60]
+        self.state['attempts'] = sorted(t for t in self.state['attempts'] if now-60 <= t <= now+300)[-5:]
 
-    def restore(self):
-        self.reset()
-        if not self.file.exists() or self.file.stat().st_size > 6 << 20:
-            return
+    def read_queue(self):
         try:
-            saved = json.loads(self.file.read_bytes())
-            if saved.get('grant') == str(self.grant):
-                self.state = dict(events=[e for e in saved['events'][-20:] if safe_entry(e)],
-                                  attempts=[t for t in saved['attempts'] if type(t) is int],
-                                  retry=saved['retry'] if type(saved['retry']) is int else 0)
-        except (ValueError, TypeError, AttributeError, KeyError, RecursionError):
-            # A damaged queue must not make an existing consent impossible to revoke.
-            self.reset()
+            if self.file.stat().st_size <= 6 << 20:
+                saved = json.loads(self.file.read_bytes())
+                if isinstance(saved, dict) and isinstance(saved.get('events'), list):
+                    return saved
+        except (FileNotFoundError, ValueError, RecursionError):
+            pass
+        return {}
+
+    def prepare(self):
+        if self.decision is not None:
+            if not self.current():
+                raise OSError('本机诊断设置已变更')
+            return
+        installation = self.identity.installation()
+        saved = self.read_queue()
+        events = [e for e in saved.get('events', [])[-20:]
+                  if safe_entry(e) and e['body']['installation_id'] == installation]
+        decision = self.read_decision(installation)
+        if decision is None:
+            # A legacy UUID alone cannot prove which installation opted in.
+            legacy = self.file.parent / 'crashes.enabled'
+            grant = saved.get('grant')
+            allowed = False
+            if (not self.permission.exists() and events and len(events) == len(saved['events'])
+                    and not (self.file.parent / 'crashes.disabled').exists() and legacy.is_file()):
+                try:
+                    allowed = str(uuid.UUID(legacy.read_text(encoding='ascii'), version=4)) == grant
+                except ValueError:
+                    pass
+            decision = dict(app_id=APP_ID, installation_id=installation, allowed=allowed,
+                            grant=grant if allowed else str(uuid.uuid4()))
+            write_json(self.permission, decision)
+            legacy.unlink(missing_ok=True)
+        self.decision = decision
+        if saved.get('grant') == decision['grant']:
+            attempts = saved.get('attempts')
+            self.state = dict(events=events,
+                              attempts=[t for t in attempts if type(t) is int] if isinstance(attempts, list) else [],
+                              retry=saved['retry'] if type(saved.get('retry')) is int else 0)
+        self.prune(int(time.time()))
+        self.save()
+
+    def pending(self):
+        return [e['body']['event_id'] for e in self.state['events'] if not e['rejected']][:5]
+
+    def replay(self):
+        self.eligible.update(self.pending())
+        if self.eligible:
+            self.schedule()
+
+    def set_enabled(self, enabled):
+        with self.lock:
+            self.prepare()
+            if enabled and self.enabled:
+                return
+            now = int(time.time())
+            self.prune(now)
+            decision = dict(self.decision, allowed=enabled)
+            if enabled:
+                decision.pop('declined_at', None)
+            else:
+                # Rotate before clearing. A leftover queue can never be replayed after a refusal.
+                decision.update(grant=str(uuid.uuid4()), declined_at=now)
+            write_json(self.permission, decision)
+            self.decision = decision
+            if enabled:
+                self.cancel = threading.Event()
+                self.replay()
+            else:
+                self.cancel.set()
+                self.worker = None
+                self.eligible.clear()
+                self.state['events'].clear()
+                self.save()
 
     def launch(self):
+        """Return True only when this launch needs an explicit choice."""
         with self.lock:
+            if self.started:
+                return False
+            self.started = True
             try:
+                self.prepare()
                 if self.enabled:
-                    return
-                # The old client created a crash queue even without consent.
-                self.grant = read_grant(self.permission)
-                if self.grant is None or self.disabled_file.exists():
-                    self.file.unlink(missing_ok=True)
-                    return
-                self.restore()
-                self.prune(int(time.time()))
-                self.eligible = set([e['body']['event_id'] for e in self.state['events'] if not e['rejected']][:5])
-                self.save()
-                self.enabled = True
-                self.schedule()
-            except (OSError, ValueError, TypeError, AttributeError, KeyError, RecursionError):
-                self.enabled = False
-                self.reset()
+                    self.replay()
+                    return False
+                declined = self.decision.get('declined_at')
+                return bool(self.pending()) and (declined is None or time.time() >= declined + 30 * 86400)
+            except (OSError, ValueError):
+                return False
 
     def capture(self, kind, trace=None, *, fatal=False, code=None):
-        if not self.enabled or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+\-]{0,63}', self.version):
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+\-]{0,63}', self.version):
             return
         try:
             if code is not None:
@@ -190,16 +246,19 @@ class CrashReporter:
                     exception['stack_trace'] = stack
                 context = dict(module='desktop', operation='main' if fatal else 'callback')
             with self.lock:
-                if not self.authorized:
+                if not self.current():
                     return
                 now = int(time.time())
-                body = dict(app_id=APP_ID, installation_id=self.identity.installation(), event_id=str(uuid.uuid4()),
+                body = dict(app_id=APP_ID, installation_id=self.decision['installation_id'], event_id=str(uuid.uuid4()),
                             version=self.version, timestamp=now, level='fatal' if fatal else 'error', exception=exception,
                             context=context, os=OS_NAME)
-                self.state['events'].append(dict(body=body, rejected=False))
+                entry = dict(body=body, rejected=False)
+                if not safe_entry(entry):
+                    return
+                self.state['events'].append(entry)
                 self.prune(now)
                 self.save()
-                if not fatal:
+                if self.enabled and not fatal:
                     self.eligible.add(body['event_id'])
                     self.schedule()
         except (OSError, ValueError, RuntimeError, MemoryError):
@@ -246,10 +305,7 @@ class CrashReporter:
                     if cancel.is_set() or not self.authorized:
                         return
                     if status == 429 or 500 <= status <= 599:
-                        try:
-                            seconds = int(retry or (60 if status == 429 else 0))
-                        except ValueError:
-                            seconds = 60
+                        seconds = retry_seconds(retry, 60 if status == 429 else 0)
                         self.state['retry'] = int(time.time()) + min(604801, max(delay, seconds)) + 1
                         delay = min(3600, delay*2)
                     elif entry in self.state['events']:

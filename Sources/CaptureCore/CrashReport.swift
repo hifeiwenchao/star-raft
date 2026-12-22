@@ -95,8 +95,8 @@ struct CrashQueue: Codable {
   var attempts: [Int] = []
   mutating func prune(_ now: Int) {
     entries.removeAll { $0.event.timestamp < now - 604800 || $0.event.timestamp > now + 300 }
-    seen = seen.filter { $0.value >= now - 604800 }
-    attempts.removeAll { $0 < now - 60 || $0 > now + 300 }
+    seen = seen.filter { $0.value >= now - 604800 && $0.value <= now + 300 }
+    attempts = Array(attempts.filter { $0 >= now - 60 && $0 <= now + 300 }.sorted().suffix(5))
   }
   mutating func add(_ event: CrashEvent, incident: UUID? = nil) {
     if let incident {
@@ -116,12 +116,10 @@ struct CrashQueue: Codable {
   }
   mutating func complete(_ id: String, status: Int, retry: String?, data: Data, now: Int, backoff: Int) {
     guard let index = entries.firstIndex(where: { $0.event.event_id == id }) else { return }
-    if status == 200, let reply = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-      let code = reply["code"] as? NSNumber, CFGetTypeID(code) != CFBooleanGetTypeID(), code.intValue == 0,
-      code.doubleValue == 0, reply["message"] as? String == "ok", reply["data"] is NSNull {
+    if status == 200, TelemetryAPI.accepted(data) {
       entries.remove(at: index)
     } else if status == 429 || (500...599).contains(status) {
-      let seconds = Int(retry ?? "") ?? (status == 429 ? 60 : 0)
+      let seconds = TelemetryAPI.retrySeconds(retry, fallback: status == 429 ? 60 : 0)
       retryAt = now + 1 + min(604801, max(backoff, seconds))
     } else {
       entries[index].rejected = true
@@ -129,116 +127,205 @@ struct CrashQueue: Codable {
   }
 }
 
+/// Stored separately from the queue so corrupt or stale events cannot grant permission.
+private struct CrashConsent: Codable, Equatable {
+  let app_id: String
+  let installation_id: String
+  var grant: UUID
+  var allowed: Bool
+  var declined_at: Int?
+  var since: Double
+
+  func canAsk(at now: Int) -> Bool {
+    !allowed && (declined_at.map { $0 <= now - 30 * 86400 } ?? true)
+  }
+}
+
 @MainActor public final class CrashReporter: ObservableObject {
   @Published public private(set) var enabled = false
   private let directory: URL
-  private var file: URL { directory.appendingPathComponent("telemetry/crashes.json") }
-  private var disabledFile: URL { directory.appendingPathComponent("telemetry/crashes.disabled") }
-  private var permission: ReportingPermission { .init(file: directory.appendingPathComponent("telemetry/crashes.enabled")) }
-  private var grant: UUID?
-  private var authorized: Bool { enabled && grant != nil && permission.grant == grant }
+  private let identity: StartupReport
+  private var file: URL { directory.appendingPathComponent("crashes.json") }
+  private var permission: URL { directory.appendingPathComponent("crash-consent.json") }
+  private var decision: CrashConsent?
   private var state = CrashQueue(since: 0)
-  private var worker: Task<Void, Never>?
+  private(set) var worker: Task<Void, Never>?
   private var eligibleIDs = Set<String>()
-  private var now: Int { Int(Date().timeIntervalSince1970) }
+  private var launched = false
+  private var scanning = false
+  private var stopped = false
+  private let clock: () -> Double
+  private let send: (URLRequest) async throws -> TelemetryAPI.Response
+  private var now: Int { Int(clock()) }
 
-  public init(directory: URL) { self.directory = directory }
+  public convenience init(directory: URL) {
+    self.init(directory: directory, send: TelemetryAPI.send)
+  }
 
-  public func launch() {
-    guard !enabled else { return }
-    // Older releases created a queue automatically. Its presence is not consent.
-    guard let token = permission.grant, !FileManager.default.fileExists(atPath: disabledFile.path) else {
-      try? removeFileIfPresent(file)
+  init(directory: URL, clock: @escaping () -> Double = { Date().timeIntervalSince1970 },
+       send: @escaping (URLRequest) async throws -> TelemetryAPI.Response) {
+    self.directory = directory.appendingPathComponent("telemetry")
+    identity = StartupReport(directory: directory)
+    self.clock = clock
+    self.send = send
+  }
+
+  private func read<T: Decodable>(_ type: T.Type, at url: URL, limit: Int) -> T? {
+    guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= limit,
+      let data = try? Data(contentsOf: url) else { return nil }
+    return try? JSONDecoder().decode(type, from: data)
+  }
+
+  private var current: Bool {
+    guard let decision, !stopped, (try? identity.existingInstallation()) == decision.installation_id else { return false }
+    return read(CrashConsent.self, at: permission, limit: 4096) == decision
+  }
+
+  private var authorized: Bool { enabled && current }
+
+  private func prepare() throws {
+    if decision != nil {
+      guard current else { throw CocoaError(.fileReadUnknown) }
       return
     }
-    if let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 6 << 20,
-      let data = try? Data(contentsOf: file), let saved = try? JSONDecoder().decode(CrashQueue.self, from: data),
-      saved.grant == token, saved.since > 0 {
-      state = saved
-      state.entries = Array(saved.entries.suffix(20).filter { $0.event.safeToSend })
+    let installation = try identity.installation()
+    let saved = read(CrashQueue.self, at: file, limit: 6 << 20)
+    let choice: CrashConsent
+    if let local = read(CrashConsent.self, at: permission, limit: 4096),
+      local.app_id == TelemetryAPI.appID, local.installation_id == installation,
+      !local.allowed || local.declined_at == nil {
+      choice = local
     } else {
-      state = CrashQueue(since: Date().timeIntervalSince1970, grant: token)
-      guard persist() else { return }
+      let old = directory.appendingPathComponent("crashes.enabled")
+      let manager = FileManager.default
+      let prior = manager.fileExists(atPath: permission.path)
+      // A previous grant is usable only if its original queue identifies this installation.
+      if !prior, let saved, let token = saved.grant, saved.since > 0, !saved.entries.isEmpty,
+        saved.entries.allSatisfy({ $0.event.safeToSend && $0.event.installation_id == installation }),
+        !manager.fileExists(atPath: directory.appendingPathComponent("crashes.disabled").path),
+        let raw = try? String(contentsOf: old, encoding: .utf8), UUID(uuidString: raw) == token {
+        choice = CrashConsent(app_id: TelemetryAPI.appID, installation_id: installation,
+                              grant: token, allowed: true, since: saved.since)
+      } else {
+        choice = CrashConsent(app_id: TelemetryAPI.appID, installation_id: installation,
+                              grant: UUID(), allowed: false, since: prior ? clock() : 0)
+      }
+      try JSONEncoder().encode(choice).write(to: permission, options: .atomic)
+      _ = unlink(old.path)
     }
-    grant = token
-    enabled = true
+    decision = choice
+    if let saved, saved.grant == choice.grant {
+      state = saved
+      state.entries = Array(saved.entries.filter {
+        $0.event.safeToSend && $0.event.installation_id == installation
+      }.suffix(20))
+    } else {
+      state = CrashQueue(since: choice.since, grant: choice.grant)
+    }
     state.prune(now)
-    let since = state.since, directory = directory
-    worker = Task {
-      guard !Task.isCancelled, authorized else { return }
-      let reports = await Task.detached(priority: .utility) {
-        Self.readReports(directory: directory, since: since)
-      }.value
-      guard !Task.isCancelled, authorized else { return }
-      for (incident, event) in reports { state.add(event, incident: incident) }
-      let old = state.entries.filter { !$0.rejected && !eligibleIDs.contains($0.event.event_id) }
-      eligibleIDs.formUnion(old.prefix(5).map { $0.event.event_id })
-      _ = persist()
-      await drain()
+    enabled = choice.allowed
+    guard persist() else { throw CocoaError(.fileWriteUnknown) }
+  }
+
+  /// Only events pending at startup (including native reports) can trigger a prompt.
+  public func launch(diagnostics: URL? = nil) async -> Bool {
+    guard !launched, !stopped, !Task.isCancelled else { return false }
+    launched = true
+    do { try prepare() } catch { return false }
+    guard let choice = decision else { return false }
+    let pending = Set(state.entries.map { $0.event.event_id })
+    let folder = diagnostics ?? FileManager.default.homeDirectoryForCurrentUser
+      .appendingPathComponent("Library/Logs/DiagnosticReports")
+    let start = now
+    scanning = true
+    let reports = await Task.detached(priority: .utility) {
+      Self.readReports(folder: folder, installation: choice.installation_id, since: choice.since, now: start)
+    }.value
+    scanning = false
+    guard !Task.isCancelled, current, decision?.grant == choice.grant else { return false }
+    for (incident, event) in reports { state.add(event, incident: incident) }
+    state.prune(now)
+    guard persist() else { return false }
+    if enabled {
+      replay()
+      return false
+    }
+    return choice.canAsk(at: now) && state.entries.contains {
+      !$0.rejected && (pending.contains($0.event.event_id) || $0.event.level == "fatal")
     }
   }
 
-  nonisolated private static func readReports(directory: URL, since: Double) -> [(UUID, CrashEvent)] {
-    let folder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/DiagnosticReports")
-    guard let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey]),
-      let installation = try? StartupReport(directory: directory).installation() else { return [] }
-    let now = Int(Date().timeIntervalSince1970)
+  nonisolated private static func readReports(folder: URL, installation: String, since: Double, now: Int) -> [(UUID, CrashEvent)] {
+    guard let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey])
+    else { return [] }
     return files.filter { $0.lastPathComponent.hasPrefix("StarRaft-") && $0.pathExtension == "ips" }
       .sorted { $0.lastPathComponent < $1.lastPathComponent }.suffix(20).compactMap { url in
         guard let attrs = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]),
           attrs.isRegularFile == true, let size = attrs.fileSize, size <= 8 << 20,
-          let date = attrs.contentModificationDate, date.timeIntervalSince1970 >= since,
+          let date = attrs.contentModificationDate, date.timeIntervalSince1970 >= max(since, Double(now - 604800)),
           let data = try? Data(contentsOf: url) else { return nil }
         return CrashEvent.parseIPS(data, installation: installation, since: since, now: now)
       }
   }
 
+  private func replay() {
+    let pending = state.entries.filter { !$0.rejected && !eligibleIDs.contains($0.event.event_id) }
+    eligibleIDs.formUnion(pending.prefix(5).map { $0.event.event_id })
+    schedule()
+  }
+
   public func setEnabled(_ value: Bool) throws {
-    guard enabled != value else { return }
-    if value {
-      _ = try StartupReport(directory: directory).installation()
-      let token = UUID()
-      state = CrashQueue(since: Date().timeIntervalSince1970, grant: token)
-      guard persist() else { throw CocoaError(.fileWriteUnknown) }
-      try removeFileIfPresent(disabledFile)
-      grant = try permission.enable(token)
-      enabled = true
-      return
+    try prepare()
+    guard var choice = decision, !value || !enabled else { return }
+    let time = clock()
+    state.prune(Int(time))
+    choice.allowed = value
+    choice.declined_at = value ? nil : Int(time)
+    if !value {
+      choice.grant = UUID()
+      choice.since = time
     }
-    try permission.disable()
-    grant = nil
-    enabled = false
-    stop()
-    eligibleIDs.removeAll()
-    state = CrashQueue(since: 0)
-    try removeFileIfPresent(file)
+    // Commit the new generation before clearing so a leftover queue cannot be revived.
+    try JSONEncoder().encode(choice).write(to: permission, options: .atomic)
+    decision = choice
+    enabled = value
+    if value {
+      if !scanning { replay() }
+    } else {
+      worker?.cancel()
+      worker = nil
+      eligibleIDs.removeAll()
+      state = CrashQueue(since: time, grant: choice.grant, seen: state.seen,
+                         retryAt: state.retryAt, attempts: state.attempts)
+      guard persist() else { throw CocoaError(.fileWriteUnknown) }
+    }
   }
 
   public func stop() {
+    stopped = true
     worker?.cancel()
     worker = nil
   }
 
-  private func removeFileIfPresent(_ url: URL) throws {
-    var isDirectory: ObjCBool = false
-    guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else { return }
-    guard !isDirectory.boolValue else { throw CocoaError(.fileWriteUnknown) }
-    try FileManager.default.removeItem(at: url)
-  }
-
   public func engineExited(_ code: Int32, version: String) {
-    guard authorized, version.wholeMatch(of: #/[A-Za-z0-9][A-Za-z0-9._+\-]{0,63}/#) != nil,
-      let installation = try? StartupReport(directory: directory).installation() else { return }
+    guard current, let installation = decision?.installation_id,
+      version.wholeMatch(of: #/[A-Za-z0-9][A-Za-z0-9._+\-]{0,63}/#) != nil else { return }
     let exception = CrashEvent.Exception(type: "EngineExit", message: "Capture engine exited unexpectedly", code: String(code))
     let event = CrashEvent(installation: installation, version: version, at: now, exception: exception, fatal: false)
     state.prune(now)
     state.add(event)
+    guard persist(), enabled else { return }
     eligibleIDs.insert(event.event_id)
-    guard persist(), worker == nil else { return }
+    schedule()
+  }
+
+  private func schedule() {
+    guard worker == nil, !eligibleIDs.isEmpty, authorized else { return }
     worker = Task { await drain() }
   }
 
   private func persist() -> Bool {
+    guard current else { return false }
     do {
       try JSONEncoder().encode(state).write(to: file, options: .atomic)
       return true
@@ -265,7 +352,7 @@ struct CrashQueue: Codable {
       }
       state.attempts.append(now)
       guard persist(), authorized else { return }
-      let (status, retry, result) = (try? await TelemetryAPI.send(request)) ?? (503, nil, Data())
+      let (status, retry, result) = (try? await send(request)) ?? (503, nil, Data())
       guard !Task.isCancelled, authorized else { return }
       state.complete(entry.event.event_id, status: status, retry: retry, data: result, now: now, backoff: backoff)
       backoff = state.retryAt > now ? min(3600, backoff * 2) : 5

@@ -103,7 +103,7 @@ final class AppStore: ObservableObject {
   @Published var showConnection = false
   @Published var showPrivacy = false
   @Published var showFeedback = false
-  @Published private(set) var startupReporting = false
+  @Published var showCrashConsent = false
   @Published var showProxySettings = false
   @Published var proxySettingsPage = 0
   @Published private(set) var proxySettings = ProxySettings()
@@ -174,24 +174,23 @@ final class AppStore: ObservableObject {
   let crashes: CrashReporter
   private let startupReport: StartupReport
   private var reportTask: Task<Void, Never>?
-  private var reportingStarted = false
+  private var crashLaunchTask: Task<Void, Never>?
 
-  func startReporting() {
-    guard !reportingStarted else { return }
-    reportingStarted = true
-    crashes.launch()
-    startupReporting = startupReport.enabled
-    if startupReporting {
-      reportTask = Task { [startupReport] in
-        await startupReport.launch(version: UpdateController.installedVersion)
-      }
+  func startReporting(diagnostics: URL? = nil, startup: @escaping @MainActor (StartupReport) async -> Void = {
+    await $0.launch(version: UpdateController.installedVersion)
+  }) {
+    guard reportTask == nil else { return }
+    reportTask = Task { [startupReport] in await startup(startupReport) }
+    crashLaunchTask = Task { [weak self, crashes] in
+      guard await crashes.launch(diagnostics: diagnostics), !Task.isCancelled,
+        let self, !isPreparingToQuit else { return }
+      showCrashConsent = true
     }
   }
 
-  func setStartupReporting(_ value: Bool) throws {
-    try startupReport.setEnabled(value)
-    if !value { reportTask?.cancel() }
-    startupReporting = startupReport.enabled
+  func setCrashConsent(_ allow: Bool) {
+    do { try crashes.setEnabled(allow) }
+    catch { notice = "无法更新诊断设置，请检查本机数据目录权限。" }
   }
 
   func resendSocketMessage(flowID: String, kind: String, data: Data) throws {
@@ -662,6 +661,7 @@ final class AppStore: ObservableObject {
   }
   func shutdown() {
     reportTask?.cancel()
+    crashLaunchTask?.cancel()
     crashes.stop()
     recoveryTask?.cancel()
     replayTask?.cancel()

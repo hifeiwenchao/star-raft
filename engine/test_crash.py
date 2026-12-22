@@ -4,6 +4,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import uuid
 from unittest.mock import patch
 
 from portable.crash import CrashReporter, accepted
@@ -21,35 +22,92 @@ class CrashTests(unittest.TestCase):
         self.schedule = patch.object(CrashReporter, 'schedule').start()
         self.addCleanup(patch.stopall)
 
-    def test_explicit_reporting_and_persistent_opt_out(self):
-        self.client.launch()
+    @patch('portable.crash.post', return_value=OK)
+    def test_no_send_until_allowed_and_immediate_manual_replay(self, post):
+        self.assertFalse(self.client.launch())
         self.assertFalse(self.client.enabled)
         self.client.capture(RuntimeError)
-        self.assertFalse(self.client.identity.directory.exists())
-        self.client.set_enabled(True)
+        self.client.capture(ValueError, fatal=True)
+        self.client.drain(self.client.cancel)
+        self.schedule.assert_not_called()
+        post.assert_not_called()
+        prompt = CrashReporter(self.root, '1.0.1')
+        self.assertTrue(prompt.launch())
+        self.assertFalse(prompt.launch())
+        prompt.set_enabled(False)
+        self.assertFalse(prompt.state['events'])
+        prompt.capture(None, code=-9)
         installation = StartupReport(self.root).installation()
-        self.assertTrue(self.client.enabled)
-        self.assertFalse(self.client.state['events'])
-        self.client.capture(None, code=-9)
-        body = self.client.state['events'][0]['body']
+        body = prompt.state['events'][0]['body']
         self.assertEqual(body['exception']['code'], '-9')
         self.assertEqual(body['level'], 'error')
         self.assertEqual(body['installation_id'], installation)
-        self.client.set_enabled(False)
-        self.assertFalse(self.client.file.exists())
-        self.assertFalse(self.client.state['events'])
-
-        restarted = CrashReporter(self.root, '1.0.1')
-        restarted.launch()
+        restarted = CrashReporter(self.root, '1.0.2')
+        self.assertFalse(restarted.launch())
         self.assertFalse(restarted.enabled)
-        restarted.capture(RuntimeError)
-        self.assertFalse(restarted.file.exists())
+        restarted.drain(restarted.cancel)
+        post.assert_not_called()
         self.assertEqual(StartupReport(self.root).installation(), installation)
         restarted.set_enabled(True)
+        self.schedule.assert_called_once()
+        restarted.drain(restarted.cancel)
+        post.assert_called_once()
+        self.assertEqual(json.loads(post.call_args.args[0]), body)
         again = CrashReporter(self.root, '1.0.2')
-        again.launch()
+        self.assertFalse(again.launch())
         self.assertTrue(again.enabled)
         self.assertFalse(again.state['events'])
+
+    @patch('portable.crash.time.time', return_value=1800000000)
+    def test_thirty_day_cooldown_never_grants_consent_and_restarts_on_each_no(self, clock):
+        self.client.launch()
+        self.client.set_enabled(False)
+        self.client.capture(RuntimeError)
+        clock.return_value += 30 * 86400
+        expired = CrashReporter(self.root, '1.0.1')
+        self.assertFalse(expired.launch())
+        self.assertFalse(expired.state['events'])
+        expired.capture(ValueError, fatal=True)
+        due = CrashReporter(self.root, '1.0.2')
+        self.assertTrue(due.launch())
+        self.assertFalse(due.enabled)
+        due.set_enabled(False)
+        clock.return_value += 30 * 86400 - 1
+        due.capture(RuntimeError)
+        self.assertFalse(CrashReporter(self.root, '1.0.2').launch())
+        clock.return_value += 1
+        self.assertTrue(CrashReporter(self.root, '1.0.2').launch())
+        self.schedule.assert_not_called()
+
+    @patch('portable.crash.post', return_value=OK)
+    def test_identity_change_is_not_authorized(self, post):
+        self.client.set_enabled(True)
+        self.client.capture(RuntimeError)
+        self.client.identity.id_path.write_text(str(uuid.uuid4()))
+        self.client.drain(self.client.cancel)
+        other = CrashReporter(self.root, '1.0.2')
+        self.assertFalse(other.launch())
+        self.assertFalse(other.enabled)
+        self.assertFalse(other.state['events'])
+        other.capture(ValueError)
+        self.assertTrue(CrashReporter(self.root, '1.0.2').launch())
+        post.assert_not_called()
+
+    @patch('portable.crash.post', return_value=OK)
+    def test_prior_explicit_permission_requires_matching_installation_and_queue(self, post):
+        self.client.launch()
+        self.client.capture(RuntimeError)
+        queue = json.loads(self.client.file.read_bytes())
+        grant = str(uuid.uuid4())
+        queue['grant'] = grant
+        self.client.file.write_text(json.dumps(queue))
+        self.client.permission.unlink()
+        (self.client.file.parent / 'crashes.enabled').write_text(grant)
+        current = CrashReporter(self.root, '1.0.2')
+        self.assertFalse(current.launch())
+        self.assertTrue(current.enabled)
+        current.drain(current.cancel)
+        self.assertEqual(json.loads(post.call_args.args[0]), queue['events'][0]['body'])
 
     def test_opt_out_clears_queue_left_by_interrupted_shutdown(self):
         self.client.launch()
@@ -62,7 +120,7 @@ class CrashTests(unittest.TestCase):
         restarted = CrashReporter(self.root, '1.0.2')
         restarted.launch()
         self.assertFalse(restarted.enabled)
-        self.assertFalse(restarted.file.exists())
+        self.assertFalse(restarted.state['events'])
         restarted.set_enabled(True)
         self.assertFalse(restarted.state['events'])
 
@@ -71,7 +129,7 @@ class CrashTests(unittest.TestCase):
         self.client.file.write_text(json.dumps({'events': [], 'attempts': [], 'retry': 0}))
         self.client.launch()
         self.assertFalse(self.client.enabled)
-        self.assertFalse(self.client.file.exists())
+        self.assertFalse(self.client.state['events'])
         self.client.set_enabled(True)
         self.assertEqual(previous, self.client.identity.installation())
         self.assertFalse(self.client.state['events'])
@@ -144,7 +202,8 @@ raise ValueError('Cookie: private-value https://example.test')
             self.assertTrue(current.enabled)
             self.assertFalse(current.state['events'])
         current.set_enabled(False)
-        self.assertFalse(self.client.permission.exists())
+        self.assertFalse(CrashReporter(self.root, '1.0.2').launch())
+        self.assertFalse(current.authorized)
 
     @patch('portable.crash.post', side_effect=[(429, '120', b''), TimeoutError(), (503, None, b''), OK])
     def test_retry(self, post):
@@ -179,5 +238,7 @@ raise ValueError('Cookie: private-value https://example.test')
 
     def test_ack(self):
         self.assertTrue(accepted(OK[2]))
-        for value in [b'{}', b'{"code":0}', b'{"code":false,"message":"ok","data":null}', b'bad']:
+        self.assertTrue(accepted(b'{"code":0}'))
+        self.assertTrue(accepted(b'{"code":0,"message":"saved"}'))
+        for value in [b'{}', b'{"code":0.0}', b'{"code":false,"message":"ok","data":null}', b'bad']:
             self.assertFalse(accepted(value))

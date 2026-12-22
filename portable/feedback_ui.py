@@ -94,7 +94,6 @@ class FeedbackPanel:
     def edited(self):
         if not self.busy and not self.locked:
             self.message.set('')
-            self.operation = None
             self.refresh()
 
     @property
@@ -204,7 +203,7 @@ class FeedbackPanel:
         if self.operation is None:
             self.operation = feedback.Submission(draft)
         operation = self.operation
-        self.run('正在提交反馈…', lambda: operation.submit(cancel=self.cancel), self.show_success)
+        self.run('正在提交反馈…', lambda: operation.submit(cancel=self.cancel, draft=draft), self.show_success)
 
     def show_success(self, _):
         self.editor.pack_forget()

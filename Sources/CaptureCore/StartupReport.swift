@@ -3,23 +3,14 @@ import Foundation
 public struct StartupReport: Sendable {
   private let directory: URL
   public init(directory: URL) { self.directory = directory.appendingPathComponent("telemetry") }
-  private var permission: ReportingPermission { .init(file: directory.appendingPathComponent("startup.enabled")) }
-  public var enabled: Bool { permission.grant != nil }
-
-  public func setEnabled(_ value: Bool) throws {
-    if value {
-      guard !enabled else { return }
-      _ = try installation()
-      _ = try permission.enable()
-    } else {
-      try permission.disable()
-    }
+  private var legacyID: URL { directory.appendingPathComponent("installation") }
+  private var target: URL {
+    FileManager.default.fileExists(atPath: legacyID.path) ? legacyID : directory.appendingPathComponent("installation-v2")
   }
 
-  private var legacyID: URL { directory.appendingPathComponent("installation") }
   func installation() throws -> String {
     let fm = FileManager.default
-    let target = fm.fileExists(atPath: legacyID.path) ? legacyID : directory.appendingPathComponent("installation-v2")
+    let target = self.target
     if !fm.fileExists(atPath: target.path) {
       try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
       let temp = directory.appendingPathComponent(UUID().uuidString)
@@ -29,6 +20,10 @@ public struct StartupReport: Sendable {
       do { try fm.linkItem(at: temp, to: target) }
       catch { if !fm.fileExists(atPath: target.path) { throw error } }
     }
+    return try existingInstallation()
+  }
+
+  func existingInstallation() throws -> String {
     let id = try String(contentsOf: target, encoding: .utf8)
     guard TelemetryAPI.validID(id) else { throw CocoaError(.fileReadCorruptFile) }
     return id
@@ -40,25 +35,23 @@ public struct StartupReport: Sendable {
 
   func report(version: String, send: (URLRequest) async throws -> (Int, String?, Data),
               sleep: (Double) async throws -> Void) async -> Bool {
-    guard !Task.isCancelled, let grant = permission.grant,
+    guard !Task.isCancelled,
       version.wholeMatch(of: #/[A-Za-z0-9][A-Za-z0-9._+\-]{0,63}/#) != nil,
       let id = try? installation() else { return false }
-    let fields = ["app_id": TelemetryAPI.appID, "event": "startup", "installation_id": id,
-                  "event_id": UUID().uuidString.lowercased(), "version": version, "os": "macos"]
-    guard let body = try? JSONEncoder().encode(fields), let request = try? TelemetryAPI.report.request(body) else { return false }
-    let start = Date()
+    let start = Int(Date().timeIntervalSince1970)
+    let fields: [String: Any] = ["app_id": TelemetryAPI.appID, "event": "startup", "installation_id": id,
+      "event_id": UUID().uuidString.lowercased(), "version": version, "os": "macos", "timestamp": start]
+    guard let body = try? JSONSerialization.data(withJSONObject: fields),
+      let request = try? TelemetryAPI.report.request(body) else { return false }
     for attempt in 0...2 {
-      guard !Task.isCancelled, permission.grant == grant, Date().timeIntervalSince(start) < 86400 else { return false }
+      guard !Task.isCancelled, Date().timeIntervalSince1970 - Double(start) < 86400 else { return false }
       let (status, retry, data) = (try? await send(request)) ?? (503, nil, Data())
-      guard !Task.isCancelled, permission.grant == grant else { return false }
-      if status == 200 {
-        struct Reply: Decodable { let code: Int }
-        return (try? JSONDecoder().decode(Reply.self, from: data))?.code == 0
-      }
-      guard attempt < 2, status == 429 || (500...599).contains(status),
-        let seconds = Double(retry ?? "0"), seconds.isFinite, !Task.isCancelled else { return false }
+      guard !Task.isCancelled else { return false }
+      if status == 200 { return TelemetryAPI.accepted(data) }
+      guard attempt < 2, status == 429 || (500...599).contains(status) else { return false }
+      let seconds = Double(TelemetryAPI.retrySeconds(retry))
       let wait = max(attempt == 0 ? 5 : 30, seconds) + Double.random(in: 0..<1)
-      guard Date().timeIntervalSince(start) + wait < 86400 else { return false }
+      guard Date().timeIntervalSince1970 - Double(start) + wait < 86400 else { return false }
       do { try await sleep(wait) } catch { return false }
     }
     return false

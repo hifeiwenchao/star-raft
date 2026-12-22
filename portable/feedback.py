@@ -13,12 +13,14 @@ import uuid
 
 from PIL import Image, ImageOps
 
-from portable.telemetry import API_HOST, APP_ID, api_post, send_https
+from portable.telemetry import API_HOST, APP_ID, api_post, retry_seconds, send_https
 
 BASE = 'https://' + API_HOST + '/api/telemetry/v1/'
 TOKEN = BASE + 'oss_token'
 SUBMIT = BASE + 'feedback/submit'
 MAX_BYTES = 5 << 20
+# The server may need 45 seconds for verification plus network and database time.
+BINDING_MARGIN = 60
 
 
 class FeedbackError(ValueError):
@@ -184,6 +186,8 @@ def _form(item, image):
     fields = item['fields']
     _url(item['upload_url'])
     upload_id = _id(item['upload_id'])
+    if not all(item[key].endswith('Z') for key in ('expires_at', 'bind_expires_at')):
+        raise ValueError
     expiry = datetime.fromisoformat(item['expires_at'])
     binding = datetime.fromisoformat(item['bind_expires_at'])
     if (not expiry.tzinfo or not binding.tzinfo or expiry >= binding or expiry.timestamp() <= time.time()
@@ -210,7 +214,7 @@ def _response(raw):
 
 
 class Submission:
-    """One immutable operation. Retain the exact submit body across uncertain responses."""
+    """Keep one request ID across corrections. Freeze the bytes once delivery is uncertain."""
     def __init__(self, draft, *, send=None):
         self.draft = draft
         self.send = send or _send
@@ -241,11 +245,8 @@ class Submission:
                 self.conflict = True
                 raise FeedbackError('提交请求冲突，请勿重复提交。')
             if status == 429 or 500 <= status <= 599:
-                try:
-                    seconds = max(0, int(retry or (60 if status == 429 else 0)))
-                except ValueError:
-                    seconds = 60
-                self.retry_at = time.time() + min(seconds, 2**63 - 1)
+                seconds = retry_seconds(retry, 60 if status == 429 else 0)
+                self.retry_at = time.time() + seconds
                 if url == SUBMIT and delay and max(delay, seconds) < self.retry_deadline - time.monotonic():
                     if cancel.wait(max(delay, seconds)):
                         raise FeedbackError('已停止发送，提交结果尚未确认。')
@@ -255,20 +256,29 @@ class Submission:
                     continue
                 raise FeedbackError('服务暂不可用或请求频繁，请稍后原样重试。')
             if status in (400, 403, 404, 413, 415, 422):
-                if retrying and status != 422:
+                if retrying:
                     raise FeedbackError('暂未确认提交结果，请原样重试。')
                 self.pending = None
                 if status == 422 and url == SUBMIT:
-                    self.uploaded.clear()
                     raise FeedbackError('请检查内容、邮箱或图片，修改后重试。')
                 if url == TOKEN or self.draft.images:
                     raise FeedbackError('图片服务不可用。可以稍后重试，或自行移除图片后提交文字。')
                 raise FeedbackError('反馈服务暂不可用，请稍后再试。')
             raise FeedbackError('暂未确认提交结果，请原样重试。')
 
+    def _revise(self, draft):
+        # A removed and re-added image needs a new grant even if the pixels are identical.
+        remaining = self.uploaded.copy()
+        self.uploaded = {}
+        for index, image in enumerate(draft.images):
+            prior = next((i for i in remaining if self.draft.images[i] is image), None)
+            if prior is not None:
+                self.uploaded[index] = remaining.pop(prior)
+        self.draft = draft
+
     def _upload(self, cancel):
         missing = [i for i in range(len(self.draft.images))
-                   if i not in self.uploaded or self.uploaded[i][1] <= time.time()]
+                   if i not in self.uploaded or self.uploaded[i][1] <= time.time() + BINDING_MARGIN]
         if not missing:
             return
         images = self.draft.images
@@ -292,7 +302,7 @@ class Submission:
             self._request(item['upload_url'], payload, cancel, mime)
             self.uploaded[i] = upload_id, binding
 
-    def submit(self, *, cancel=None):
+    def submit(self, *, cancel=None, draft=None):
         if not self.lock.acquire(blocking=False):
             raise FeedbackError('正在提交，请稍候。')
         try:
@@ -305,6 +315,8 @@ class Submission:
             cancel = cancel or threading.Event()
             retrying = self.pending is not None
             if not retrying:
+                if draft is not None:
+                    self._revise(draft)
                 self._upload(cancel)
                 fields = dict(app_id=APP_ID, request_id=self.request_id)
                 if self.draft.content:
@@ -314,7 +326,7 @@ class Submission:
                 if self.draft.category != 'other':
                     fields['category'] = self.draft.category
                 if self.draft.images:
-                    if any(until <= time.time() for _, until in self.uploaded.values()):
+                    if any(until <= time.time() + BINDING_MARGIN for _, until in self.uploaded.values()):
                         raise FeedbackError('图片已过期，请重试。')
                     fields['upload_ids'] = [self.uploaded[i][0] for i in range(len(self.draft.images))]
                 self.pending = _encode(fields)

@@ -12,18 +12,16 @@ from portable.runtime import CaptureRuntime
 
 def verify_privacy_ui(app):
     """The UI smoke test uses an isolated app data directory."""
-    if app.telemetry.enabled or app.crashes.enabled or app.telemetry.id_path.exists():
-        raise RuntimeError('首次启动应等待两项独立授权')
+    if app.crashes.enabled or app.telemetry.id_path.exists():
+        raise RuntimeError('自检不应启动使用统计或自动允许崩溃报告')
     window = app.privacy_settings()
-    window.nametowidget('startup').invoke()
-    if not app.telemetry.enabled or app.crashes.enabled:
-        raise RuntimeError('使用统计开关影响了崩溃报告')
+    if 'startup' in window.children:
+        raise RuntimeError('隐私与诊断中不应有启动统计开关')
     window.nametowidget('crashes').invoke()
-    window.nametowidget('startup').invoke()
-    if app.telemetry.enabled or not app.crashes.enabled:
-        raise RuntimeError('崩溃与统计授权未独立保存')
+    if not app.crashes.authorized:
+        raise RuntimeError('崩溃授权未保存')
     window.nametowidget('crashes').invoke()
-    if app.crashes.file.exists() or app.crashes.enabled:
+    if app.crashes.state['events'] or app.crashes.enabled:
         raise RuntimeError('关闭后仍有待发报告')
     window.destroy()
 

@@ -115,6 +115,20 @@ class Desktop(LiveTools):
         from portable.feedback_ui import FeedbackPanel
         return FeedbackPanel(self.root)
 
+    def ask_crash_permission(self):
+        if self.closing or self.crashes.enabled or not self.crashes.current():
+            return
+        allowed = messagebox.askyesno(
+            '崩溃与异常报告', '允许星舟发送崩溃与异常报告吗？',
+            detail='发现未发送的报告。允许后将发送最近 7 天的有效报告和后续异常，帮助定位故障。'
+                   '报告不含抓包内容、原始日志或文件路径。\n\n'
+                   '拒绝会清除当前待发报告，30 天内不再询问。可随时在“隐私与诊断”中更改。',
+            parent=self.root, default=messagebox.NO)
+        try:
+            self.crashes.set_enabled(allowed)
+        except (OSError, ValueError):
+            messagebox.showerror('隐私与诊断', '无法更新设置，请检查本机数据目录权限。', parent=self.root)
+
     def privacy_settings(self):
         window = tk.Toplevel(self.root)
         window.title('隐私与诊断')
@@ -124,25 +138,21 @@ class Desktop(LiveTools):
         def note(text):
             ttk.Label(window, text=text, wraplength=440, justify='left').pack(fill='x', padx=20, pady=(0, 12))
 
-        def option(name, label, reporter):
-            value = tk.BooleanVar(window, value=reporter.enabled)
+        value = tk.BooleanVar(window, value=self.crashes.enabled)
 
-            def toggle():
-                try:
-                    reporter.set_enabled(value.get())
-                except (OSError, ValueError):
-                    value.set(reporter.enabled)
-                    messagebox.showerror('隐私与诊断', '无法更新设置，请检查本机数据目录权限。', parent=window)
+        def toggle():
+            try:
+                self.crashes.set_enabled(value.get())
+            except (OSError, ValueError):
+                value.set(self.crashes.enabled)
+                messagebox.showerror('隐私与诊断', '无法更新设置，请检查本机数据目录权限。', parent=window)
 
-            ttk.Checkbutton(window, name=name, text=label, variable=value, command=toggle).pack(
-                anchor='w', padx=18, pady=(12, 6))
-
-        option('startup', '发送使用统计', self.telemetry)
-        note('从下次启动起，每次发送一次启动事件，用于统计安装数和活跃情况。事件明细保留 30 天，安装和每日活跃记录长期保留。')
-        option('crashes', '自动发送崩溃与异常报告', self.crashes)
-        note('用于定位故障。报告包括时间、异常类型、预设描述和模块，可能包含退出码和模块行号。本地最多保留 7 天，服务端明细保留 30 天，问题汇总长期保留。')
-        note('两项共用星舟的随机安装 ID，另附事件 ID、应用标识、版本和系统类别。不会发送抓包内容、原始日志、账号或文件路径。')
-        note('两项均可单独选择。随时取消勾选即可停止发送并清除对应的待发记录。')
+        ttk.Checkbutton(window, name='crashes', text='自动发送崩溃与异常报告', variable=value, command=toggle).pack(
+            anchor='w', padx=18, pady=(16, 6))
+        note('允许后会补发本机最近 7 天的有效报告。关闭会清除当前待发报告，30 天内不再询问。新报告仍在本机暂存，未经允许不会发送。')
+        note('报告包括时间、异常类型、预设描述和模块，可能包含退出码和模块行号。服务端明细保留 30 天，问题汇总长期保留。')
+        note('星舟每次启动时自动发送一次启动统计。事件明细保留 30 天，安装和每日活跃记录长期保留。')
+        note('两项共用星舟的随机安装 ID，另附事件 ID、时间、应用标识、版本和系统类别。不会发送抓包内容、原始日志、账号或文件路径。')
         ttk.Button(window, text='完成', command=window.destroy).pack(anchor='e', padx=20, pady=(0, 16))
         window.bind('<Escape>', lambda _: window.destroy())
         return window
@@ -818,7 +828,8 @@ def main():
             sandbox.cleanup()
         return
     app = Desktop(root)
-    app.crashes.launch()
+    if app.crashes.launch():
+        root.after_idle(app.ask_crash_permission)
     app.crashes.install(root)
     app.toggle_proxy()
     app.updates.schedule()

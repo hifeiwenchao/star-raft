@@ -200,7 +200,9 @@ final class FeedbackTests: XCTestCase {
 
   func testMalformedAndExpiredGrantsNeverUpload() async throws {
     let id = UUID().uuidString.lowercased()
-    for item in [form("bad"), form(id, url: "http://example.test"), form(id, url: "https://u:p@example.com"),
+    var offset = form(id)
+    offset["expires_at"] = (offset["expires_at"] as? String)?.replacingOccurrences(of: "Z", with: "+00:00")
+    for item in [offset, form("bad"), form(id, url: "http://example.test"), form(id, url: "https://u:p@example.com"),
                  form(id, url: "https://other.oss-cn-hangzhou.aliyuncs.com"), form(id, url: inboxURL + ".example.com"),
                  form(id, url: inboxURL + "/?private"), form(id, expiry: -1),
                  form(id, url: "https://api.feiwenchao.com."), form(id, url: "https://127.0.0.1")] {
@@ -253,6 +255,42 @@ final class FeedbackTests: XCTestCase {
     do { _ = try await task.submit(); XCTFail() } catch { XCTAssertEqual(error as? FeedbackError, .invalid) }
     let locked = await task.needsOriginalRequest
     XCTAssertFalse(locked)
+  }
+
+  func testCorrectionKeepsValidImagesEvenWhenOrderChanges() async throws {
+    let ids = (0..<3).map { _ in UUID().uuidString.lowercased() }
+    let server = Server([try reply(["uploads": [form(ids[0]), form(ids[1])]]), (201, nil, Data()),
+      (201, nil, Data()), (422, nil, Data()), try reply(["uploads": [form(ids[2])]]), (201, nil, Data()),
+      try reply(["feedback_id": receipt])])
+    let retained = try image()
+    let original = try FeedbackDraft(content: "原内容", images: [image(), retained])
+    let operation = FeedbackSubmission(original, send: { try await server.send($0) })
+    do { _ = try await operation.submit(); XCTFail() } catch { XCTAssertEqual(error as? FeedbackError, .invalid) }
+    let revised = try FeedbackDraft(content: "已修改", images: [retained, image()])
+    let result = try await operation.submit(draft: revised)
+    XCTAssertEqual(result, receipt)
+    let requests = await server.requests
+    let calls = try requests.filter { $0.url?.absoluteString != inboxURL }.map(fields)
+    XCTAssertEqual(Set(calls.compactMap { $0["request_id"] as? String }).count, 1)
+    XCTAssertEqual(calls.compactMap { ($0["files"] as? [[String: Any]])?.count }, [2, 1])
+    XCTAssertEqual(calls.last?["upload_ids"] as? [String], [ids[1], ids[2]])
+    XCTAssertEqual(calls.last?["content"] as? String, "已修改")
+  }
+
+  func testRetryWith422AfterTimeoutKeepsOriginalSubmitLocked() async throws {
+    let id = UUID().uuidString.lowercased()
+    let server = Server([try reply(["uploads": [form(id)]]), (201, nil, Data()), nil, (422, nil, Data()),
+                         try reply(["feedback_id": receipt])])
+    let task = FeedbackSubmission(try FeedbackDraft(images: [image()]), send: { try await server.send($0) },
+      sleep: { await server.record($0) })
+    do { _ = try await task.submit(); XCTFail() } catch { XCTAssertEqual(error as? FeedbackError, .uncertain) }
+    let locked = await task.needsOriginalRequest
+    XCTAssertTrue(locked)
+    let result = try await task.submit()
+    XCTAssertEqual(result, receipt)
+    let requests = await server.requests
+    XCTAssertEqual(requests.map { $0.url?.absoluteString }, [tokenURL, inboxURL, submitURL, submitURL, submitURL])
+    XCTAssertEqual(Set(requests.suffix(3).compactMap(\.httpBody)).count, 1)
   }
 
   func testCancellationDuringBackoffPreventsRetry() async throws {

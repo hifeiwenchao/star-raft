@@ -32,7 +32,6 @@ final class FeedbackComposer: ObservableObject {
   private func edited() {
     guard !readOnly else { return }
     failure = nil
-    operation = nil
   }
 
   func add(_ urls: [URL]) async {
@@ -47,7 +46,6 @@ final class FeedbackComposer: ObservableObject {
       guard !Task.isCancelled else { return }
       images += batch
       failure = nil
-      operation = nil
     } catch { failure = error as? FeedbackError ?? .image }
   }
 
@@ -59,6 +57,7 @@ final class FeedbackComposer: ObservableObject {
 
   func reset() {
     guard !preparing && !sending else { return }
+    operation = nil
     locked = false
     submitted = false
     images = []
@@ -76,7 +75,7 @@ final class FeedbackComposer: ObservableObject {
     task = Task {
       defer { sending = false; task = nil }
       do {
-        _ = try await current.submit()
+        _ = try await current.submit(draft: draft)
         submitted = true
         locked = true
       } catch {

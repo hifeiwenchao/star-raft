@@ -49,7 +49,7 @@ final class CrashReportTests: XCTestCase {
     XCTAssertEqual(try CrashQueue.request(queue.entries[0].event).httpBody, try CrashQueue.request(value).httpBody)
     queue.complete(value.event_id, status: 503, retry: nil, data: Data(), now: time+120, backoff: 10)
     XCTAssertFalse(queue.entries[0].rejected)
-    queue.complete(value.event_id, status: 200, retry: nil, data: Data(#"{"code":0,"message":"ok","data":null}"#.utf8), now: time+140, backoff: 5)
+    queue.complete(value.event_id, status: 200, retry: nil, data: Data(#"{"code":0}"#.utf8), now: time+140, backoff: 5)
     XCTAssertTrue(queue.entries.isEmpty)
     queue.add(value, incident: id)
     XCTAssertTrue(queue.entries.isEmpty)
@@ -59,7 +59,7 @@ final class CrashReportTests: XCTestCase {
     for _ in 0..<23 { queue.add(try event()) }
     XCTAssertEqual(queue.entries.count, 20)
     for (i, status) in [200, 400, 403, 413, 415, 422].enumerated() {
-      queue.complete(queue.entries[i].event.event_id, status: status, retry: nil, data: Data(#"{"code":0}"#.utf8), now: time, backoff: 5)
+      queue.complete(queue.entries[i].event.event_id, status: status, retry: nil, data: Data(#"{"code":false}"#.utf8), now: time, backoff: 5)
       XCTAssertTrue(queue.entries[i].rejected)
     }
     queue.prune(time + 604801)
@@ -79,103 +79,156 @@ final class CrashReportTests: XCTestCase {
     }
   }
 
-  @MainActor func testReenablingCannotRestoreQueueFromPreviousGrant() async throws {
+  private func temporaryDirectory() throws -> URL {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: dir) }
-    let file = dir.appendingPathComponent("telemetry/crashes.json")
-    let reporter = CrashReporter(directory: dir)
-    try reporter.setEnabled(true)
-    reporter.engineExited(-1, version: "1.0.0")
-    let previous = try Data(contentsOf: file)
-    try reporter.setEnabled(false)
-    try reporter.setEnabled(true)
-    try previous.write(to: file)
-    let restarted = CrashReporter(directory: dir)
-    restarted.launch()
-    defer { restarted.stop() }
-    XCTAssertTrue(restarted.enabled)
-    restarted.engineExited(2, version: "1.0.1")
-    let events = try JSONDecoder().decode(CrashQueue.self, from: Data(contentsOf: file)).entries
-    XCTAssertEqual(events.map { $0.event.exception.code }, ["2"])
-    try restarted.setEnabled(false)
-  }
-  @MainActor func testSeparateConsentAndPersistentOptOut() async throws {
-    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: dir) }
-    let reporter = CrashReporter(directory: dir)
-    let file = dir.appendingPathComponent("telemetry/crashes.json")
-    let start = Date().timeIntervalSince1970
-    reporter.launch()
-    XCTAssertFalse(reporter.enabled)
-    XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("telemetry").path))
-    try reporter.setEnabled(true)
-    XCTAssertTrue(reporter.enabled)
-    let initial = try JSONDecoder().decode(CrashQueue.self, from: Data(contentsOf: file))
-    XCTAssertGreaterThanOrEqual(initial.since, start)
-    XCTAssertTrue(initial.entries.isEmpty)
-    reporter.engineExited(1, version: "1.0.0")
-    let state = try JSONDecoder().decode(CrashQueue.self, from: Data(contentsOf: file))
-    let installation = try StartupReport(directory: dir).installation()
-    XCTAssertEqual(state.entries.first?.event.installation_id, installation)
-    try reporter.setEnabled(false)
-    XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
-
-    let next = CrashReporter(directory: dir)
-    next.launch()
-    XCTAssertFalse(next.enabled)
-    next.engineExited(2, version: "1.0.0")
-    XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
-    XCTAssertEqual(try StartupReport(directory: dir).installation(), installation)
-
-    let resume = Date().timeIntervalSince1970
-    try next.setEnabled(true)
-    let resumed = try JSONDecoder().decode(CrashQueue.self, from: Data(contentsOf: file))
-    XCTAssertGreaterThanOrEqual(resumed.since, resume)
-    XCTAssertTrue(resumed.entries.isEmpty)
-    let restarted = CrashReporter(directory: dir)
-    restarted.launch()
-    XCTAssertTrue(restarted.enabled)
-    try restarted.setEnabled(false)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+    return dir
   }
 
-  @MainActor func testOptOutClearsQueueLeftByInterruptedShutdown() async throws {
-    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: dir) }
+  private func queue(_ dir: URL) throws -> CrashQueue {
+    try JSONDecoder().decode(CrashQueue.self, from: Data(contentsOf: dir.appendingPathComponent("telemetry/crashes.json")))
+  }
+
+  @MainActor func testPromptOnlyForPendingReportsAndManualOptInReplaysNewReports() async throws {
+    let dir = try temporaryDirectory()
+    var sent = [Data]()
+    func reporter() -> CrashReporter {
+      CrashReporter(directory: dir, clock: { Double(self.time) + 10 }, send: { request in
+        sent.append(try XCTUnwrap(request.httpBody))
+        return (200, nil, Data(#"{"code":0,"message":"saved"}"#.utf8))
+      })
+    }
+    let fresh = reporter()
+    var prompt = await fresh.launch(diagnostics: dir)
+    XCTAssertFalse(prompt)
+    fresh.engineExited(-1, version: "1.0.0")
+    XCTAssertEqual(try queue(dir).entries.count, 1)
+    XCTAssertTrue(sent.isEmpty)
+    try sample.write(to: dir.appendingPathComponent("StarRaft-001.ips"))
+    let next = reporter()
+    prompt = await next.launch(diagnostics: dir)
+    XCTAssertTrue(prompt)
+    XCTAssertEqual(try queue(dir).entries.count, 2)
+    prompt = await next.launch(diagnostics: dir)
+    XCTAssertFalse(prompt)
+    XCTAssertTrue(sent.isEmpty)
+    try next.setEnabled(false)
+    XCTAssertTrue(try queue(dir).entries.isEmpty)
+    next.engineExited(2, version: "1.0.1")
+    let saved = try XCTUnwrap(queue(dir).entries.first?.event)
+    let during = reporter()
+    prompt = await during.launch(diagnostics: dir)
+    XCTAssertFalse(prompt)
+    XCTAssertFalse(during.enabled)
+    XCTAssertEqual(try queue(dir).entries.count, 1)
+    XCTAssertTrue(sent.isEmpty)
+    try during.setEnabled(true)
+    await during.worker?.value
+    XCTAssertEqual(sent, [try XCTUnwrap(CrashQueue.request(saved).httpBody)])
+    let restarted = reporter()
+    prompt = await restarted.launch(diagnostics: dir)
+    XCTAssertFalse(prompt)
+    XCTAssertTrue(restarted.enabled)
+    XCTAssertTrue(try queue(dir).entries.isEmpty)
+    XCTAssertEqual(sent.count, 1)
+  }
+
+  @MainActor func testRejectionCooldownAndExpiredOnly() async throws {
+    let dir = try temporaryDirectory()
+    var now = Double(time)
+    func reporter() -> CrashReporter {
+      CrashReporter(directory: dir, clock: { now }, send: { _ in
+        XCTFail("冷却期结束不等于允许")
+        return (200, nil, Data())
+      })
+    }
+    let first = reporter()
+    try first.setEnabled(false)
+    first.engineExited(1, version: "1.0.0")
+    now += 30 * 86400
+    let expired = reporter()
+    var prompt = await expired.launch(diagnostics: dir)
+    XCTAssertFalse(prompt)
+    XCTAssertTrue(try queue(dir).entries.isEmpty)
+    expired.engineExited(2, version: "1.0.1")
+    let due = reporter()
+    prompt = await due.launch(diagnostics: dir)
+    XCTAssertTrue(prompt)
+    XCTAssertFalse(due.enabled)
+    try due.setEnabled(false)
+    now += 30 * 86400 - 1
+    due.engineExited(3, version: "1.0.1")
+    prompt = await reporter().launch(diagnostics: dir)
+    XCTAssertFalse(prompt)
+    now += 1
+    prompt = await reporter().launch(diagnostics: dir)
+    XCTAssertTrue(prompt)
+  }
+
+  @MainActor func testOldGrantCannotReplayAfterRejectionOrInstallationChange() async throws {
+    let dir = try temporaryDirectory()
     let file = dir.appendingPathComponent("telemetry/crashes.json")
-    let reporter = CrashReporter(directory: dir)
-    reporter.launch()
-    try reporter.setEnabled(true)
-    reporter.engineExited(1, version: "1.0.2")
+    func reporter() -> CrashReporter {
+      CrashReporter(directory: dir, send: { _ in
+        XCTFail("旧安装或已撤销的授权不应再发送")
+        return (200, nil, Data())
+      })
+    }
+    let first = reporter()
+    try first.setEnabled(true)
+    first.engineExited(1, version: "1.0.2")
     let queued = try Data(contentsOf: file)
-    try reporter.setEnabled(false)
-    // Simulate quitting after saving the preference but before removing the outbox.
+    try first.setEnabled(false)
+    // Simulate quitting after committing the refusal and before clearing the queue.
     try queued.write(to: file)
-    let next = CrashReporter(directory: dir)
-    next.launch()
+    let next = reporter()
+    var prompt = await next.launch(diagnostics: dir)
+    XCTAssertFalse(prompt)
     XCTAssertFalse(next.enabled)
-    XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    XCTAssertTrue(try queue(dir).entries.isEmpty)
     try next.setEnabled(true)
-    let resumed = try JSONDecoder().decode(CrashQueue.self, from: Data(contentsOf: file))
-    XCTAssertTrue(resumed.entries.isEmpty)
+    try queued.write(to: file)
+    let resumed = reporter()
+    prompt = await resumed.launch(diagnostics: dir)
+    XCTAssertTrue(resumed.enabled)
+    XCTAssertFalse(prompt)
+    XCTAssertTrue(try queue(dir).entries.isEmpty)
+    resumed.engineExited(2, version: "1.0.2")
+    try Data(UUID().uuidString.lowercased().utf8).write(to: dir.appendingPathComponent("telemetry/installation-v2"))
+    let other = reporter()
+    prompt = await other.launch(diagnostics: dir)
+    XCTAssertFalse(prompt)
+    XCTAssertFalse(other.enabled)
+    XCTAssertTrue(try queue(dir).entries.isEmpty)
+    other.engineExited(3, version: "1.0.2")
+    prompt = await reporter().launch(diagnostics: dir)
+    XCTAssertTrue(prompt)
   }
 
-  @MainActor func testLegacyAutomaticQueueDoesNotAuthorizeUpload() async throws {
-    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: dir) }
-    let installation = try StartupReport(directory: dir).installation()
-    let file = dir.appendingPathComponent("telemetry/crashes.json")
-    let now = Int(Date().timeIntervalSince1970)
-    var old = CrashQueue(since: Double(now - 30))
-    old.add(CrashEvent(installation: installation, version: "1.0.2", at: now,
-      exception: .init(type: "EngineExit", message: "Capture engine exited unexpectedly", code: "1"), fatal: false))
-    try JSONEncoder().encode(old).write(to: file)
-    let reporter = CrashReporter(directory: dir)
-    reporter.launch()
-    XCTAssertFalse(reporter.enabled)
-    XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
-    if reporter.enabled { try reporter.setEnabled(false) }
-    try reporter.setEnabled(true)
-    XCTAssertTrue(try JSONDecoder().decode(CrashQueue.self, from: Data(contentsOf: file)).entries.isEmpty)
-    XCTAssertEqual(try StartupReport(directory: dir).installation(), installation)
+  @MainActor func testLegacyQueueRequiresMatchingExplicitConsent() async throws {
+    for allow in [false, true] {
+      let dir = try temporaryDirectory()
+      let installation = try StartupReport(directory: dir).installation()
+      let file = dir.appendingPathComponent("telemetry/crashes.json")
+      let now = Int(Date().timeIntervalSince1970)
+      let token = UUID()
+      var old = CrashQueue(since: Double(now - 30), grant: allow ? token : nil)
+      old.add(CrashEvent(installation: installation, version: "1.0.2", at: now,
+        exception: .init(type: "EngineExit", message: "Capture engine exited unexpectedly", code: "1"), fatal: false))
+      try JSONEncoder().encode(old).write(to: file)
+      if allow { try Data(token.uuidString.utf8).write(to: dir.appendingPathComponent("telemetry/crashes.enabled")) }
+      var sent = 0
+      let reporter = CrashReporter(directory: dir, send: { _ in
+        sent += 1
+        return (200, nil, Data(#"{"code":0}"#.utf8))
+      })
+      let prompt = await reporter.launch(diagnostics: dir)
+      await reporter.worker?.value
+      XCTAssertFalse(prompt)
+      XCTAssertEqual(reporter.enabled, allow)
+      XCTAssertEqual(sent, allow ? 1 : 0)
+      XCTAssertTrue(try queue(dir).entries.isEmpty)
+    }
   }
 }

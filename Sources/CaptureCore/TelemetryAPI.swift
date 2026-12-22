@@ -49,6 +49,20 @@ enum TelemetryAPI: String {
     return (http.statusCode, http.value(forHTTPHeaderField: "Retry-After"), data)
   }
 
+  static func accepted(_ data: Data) -> Bool {
+    guard let reply = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+      let code = reply["code"] as? NSNumber, CFGetTypeID(code) != CFBooleanGetTypeID(),
+      !CFNumberIsFloatType(code) else { return false }
+    return code == 0
+  }
+
+  static func retrySeconds(_ value: String?, fallback: Int = 0) -> Int {
+    guard let digits = value?.trimmingCharacters(in: .whitespaces),
+      digits.wholeMatch(of: #/[0-9]+/#) != nil else { return fallback }
+    let delay = Int(digits) ?? Int.max
+    return delay == 0 ? fallback : delay
+  }
+
   static func validID(_ id: String) -> Bool {
     guard let uuid = UUID(uuidString: id) else { return false }
     return uuid.uuidString.lowercased() == id && uuid.uuid.6 >> 4 == 4 && uuid.uuid.8 >> 6 == 2
@@ -59,23 +73,5 @@ private final class NoRedirect: NSObject, URLSessionTaskDelegate {
   func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                   newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
     completionHandler(nil)
-  }
-}
-
-/// Local only. A new grant invalidates work queued under any earlier grant.
-struct ReportingPermission: Sendable {
-  let file: URL
-  var grant: UUID? {
-    guard let value = try? String(contentsOf: file, encoding: .utf8) else { return nil }
-    return UUID(uuidString: value)
-  }
-
-  func enable(_ id: UUID = UUID()) throws -> UUID {
-    try Data(id.uuidString.utf8).write(to: file, options: .atomic)
-    return id
-  }
-
-  func disable() throws {
-    if unlink(file.path) != 0 && errno != ENOENT { throw CocoaError(.fileWriteUnknown) }
   }
 }

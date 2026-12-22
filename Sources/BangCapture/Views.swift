@@ -116,6 +116,12 @@ struct ContentView: View {
     }
     .navigationTitle("")
     .sheet(isPresented: $showRecording) { RecordingPanel(recording: store.recording) }
+    .alert("允许星舟发送崩溃与异常报告吗？", isPresented: $store.showCrashConsent) {
+      Button("不允许", role: .cancel) { store.setCrashConsent(false) }
+      Button("允许发送") { store.setCrashConsent(true) }
+    } message: {
+      Text("发现未发送的报告。允许后将发送最近 7 天的有效报告和后续异常，帮助定位故障。报告不含抓包内容、原始日志或文件路径。\n\n拒绝会清除当前待发报告，30 天内不再询问。可随时在“隐私与诊断”中更改。")
+    }
     .sheet(isPresented: $store.showPrivacy) { PrivacyPanel(reporter: store.crashes) }
     .sheet(isPresented: $store.showFeedback) { FeedbackPanel(form: FeedbackComposer()) }
     .toolbar {

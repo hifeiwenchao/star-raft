@@ -5,30 +5,28 @@ import CaptureCore
 
 final class CaptureStateTests: XCTestCase {
   @MainActor
-  func testPrivacyControlsSurviveRelaunchIndependently() async throws {
+  func testAutomaticStartupIsIndependentOfCrashPrompt() async throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: folder) }
+    var starts = 0
     let app = AppStore(certificateDirectory: folder, waitForUpdateHandoff: true)
     defer { app.shutdown() }
-    app.startReporting()
-    XCTAssertFalse(app.startupReporting)
+    app.startReporting(diagnostics: folder) { _ in starts += 1 }
+    app.startReporting(diagnostics: folder) { _ in XCTFail("同一个主进程不能重复上报") }
+    for _ in 0..<100 where starts == 0 { try await Task.sleep(for: .milliseconds(5)) }
+    XCTAssertEqual(starts, 1)
+    XCTAssertFalse(app.showCrashConsent)
     XCTAssertFalse(app.crashes.enabled)
-    XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("telemetry").path))
-    try app.setStartupReporting(true)
-    XCTAssertTrue(StartupReport(directory: folder).enabled)
-    XCTAssertFalse(app.crashes.enabled)
-    try app.crashes.setEnabled(true)
-    try app.setStartupReporting(false)
-    XCTAssertFalse(app.startupReporting)
-    XCTAssertTrue(app.crashes.enabled)
+    app.crashes.engineExited(1, version: "1.0.2")
     app.shutdown()
     let next = AppStore(certificateDirectory: folder, waitForUpdateHandoff: true)
     defer { next.shutdown() }
-    next.startReporting()
-    XCTAssertFalse(next.startupReporting)
-    XCTAssertTrue(next.crashes.enabled)
-    try next.crashes.setEnabled(false)
+    next.startReporting(diagnostics: folder) { _ in starts += 1 }
+    for _ in 0..<100 where !next.showCrashConsent { try await Task.sleep(for: .milliseconds(5)) }
+    XCTAssertTrue(next.showCrashConsent)
+    next.setCrashConsent(false)
     XCTAssertFalse(next.crashes.enabled)
+    XCTAssertEqual(starts, 2)
   }
 
   private func row(_ id: String) -> CaptureFlow {

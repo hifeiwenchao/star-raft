@@ -1,7 +1,6 @@
 """Process-local startup reporting. No event queue on disk."""
 import http.client
 import json
-import math
 import os
 import random
 import re
@@ -41,24 +40,21 @@ def post(body):
     return api_post('report', body)
 
 
-def read_grant(path):
-    """This local grant changes on each opt-in. Never send it to the API."""
+def accepted(data):
     try:
-        return uuid.UUID(path.read_text(encoding='ascii'))
-    except (OSError, ValueError):
-        return None
+        code = json.loads(data)['code']
+        return type(code) is int and code == 0
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return False
 
 
-def enable(path, grant=None):
-    grant = grant or uuid.uuid4()
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temp:
-        temp.write(str(grant).encode())
-    try:
-        os.replace(temp.name, path)
-    finally:
-        if os.path.exists(temp.name):
-            os.unlink(temp.name)
-    return grant
+def retry_seconds(value, default=0):
+    """Ignore malformed delay-seconds. An enormous valid delay must not become an early retry."""
+    digits = (value or '').strip()
+    if not re.fullmatch(r'[0-9]+', digits):
+        return default
+    digits = digits.lstrip('0')
+    return (int(digits) if len(digits) < 19 else 2**63 - 1) if digits else default
 
 
 class StartupReport:
@@ -66,22 +62,8 @@ class StartupReport:
         self.directory = directory / 'telemetry'
         self.legacy_id = self.directory / 'installation'
         self.id_path = self.legacy_id if self.legacy_id.exists() else self.directory / 'installation-v2'
-        self.permission = self.directory / 'startup.enabled'
         self.cancel = threading.Event()
         self.started = False
-
-    @property
-    def enabled(self):
-        return read_grant(self.permission) is not None
-
-    def set_enabled(self, enabled):
-        if enabled:
-            if not self.enabled:
-                self.installation()
-                enable(self.permission)
-        else:
-            self.permission.unlink(missing_ok=True)
-            self.cancel.set()
 
     def installation(self):
         if not self.id_path.exists():
@@ -105,42 +87,32 @@ class StartupReport:
         if self.started:
             return
         self.started = True
-        if self.enabled:
-            threading.Thread(target=self.report, args=(version,), daemon=True).start()
+        threading.Thread(target=self.report, args=(version,), daemon=True).start()
 
     def report(self, version):
-        grant = read_grant(self.permission)
-        if not grant or self.cancel.is_set() or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+\-]{0,63}', version):
+        if self.cancel.is_set() or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+\-]{0,63}', version):
             return False
         try:
             installation = self.installation()
         except (ValueError, OSError):
             return False
-        started = time.time()
+        started = int(time.time())
         body = json.dumps(dict(app_id=APP_ID, installation_id=installation, event_id=str(uuid.uuid4()),
-                               event='startup', version=version, os={'win32': 'windows', 'linux': 'linux',
+                               event='startup', version=version, timestamp=started, os={'win32': 'windows', 'linux': 'linux',
                                'darwin': 'macos'}.get(sys.platform, 'other'))).encode()
         for delay in (5, 30, None):
-            if self.cancel.is_set() or read_grant(self.permission) != grant or time.time() - started >= 86400:
+            if self.cancel.is_set() or time.time() - started >= 86400:
                 return False
             try:
                 status, retry, result = post(body)
             except (OSError, http.client.HTTPException):
                 status, retry = 503, None
-            if self.cancel.is_set() or read_grant(self.permission) != grant:
+            if self.cancel.is_set():
                 return False
             if status == 200:
-                try:
-                    code = json.loads(result)['code']
-                    return type(code) is int and code == 0
-                except (ValueError, KeyError, TypeError, RecursionError):
-                    return False
+                return accepted(result)
             if delay is None or (status != 429 and not 500 <= status <= 599):
                 return False
-            try:
-                seconds = float(retry or 0)
-            except ValueError:
-                return False
-            wait = max(delay, seconds) + random.random()
-            if not math.isfinite(seconds) or time.time() - started + wait >= 86400 or self.cancel.wait(wait):
+            wait = max(delay, retry_seconds(retry)) + random.random()
+            if time.time() - started + wait >= 86400 or self.cancel.wait(wait):
                 return False
