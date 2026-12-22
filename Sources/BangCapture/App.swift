@@ -144,14 +144,8 @@ struct PrivacyPanel: View {
             do { try reporter.setEnabled(value); failed = false } catch { failed = true }
           }))
           Text("允许后会补发本机最近 7 天的有效报告。关闭会清除当前待发报告，30 天内不再询问。新报告仍在本机暂存，未经允许不会发送。")
-          Text("报告包括时间、异常类型、预设描述和模块，可能包含信号、退出码和程序栈偏移。服务端明细保留 30 天，问题汇总长期保留。")
-            .foregroundStyle(.secondary)
-          Divider().padding(.vertical, 3)
-          Text("星舟每次启动时自动发送一次启动统计。事件明细保留 30 天，安装和每日活跃记录长期保留。")
-            .foregroundStyle(.secondary)
         }.padding(8)
       }
-      Text("两项共用星舟的随机安装 ID，另附事件 ID、时间、应用标识、版本和系统类别。不会发送抓包内容、原始日志、账号或文件路径。").font(.callout)
       if failed { Text("无法更新设置，请检查本机数据目录权限。").foregroundStyle(.red) }
       HStack { Spacer(); Button("完成") { dismiss() }.keyboardShortcut(.defaultAction) }
     }.padding(22).frame(width: 490).fixedSize(horizontal: false, vertical: true)

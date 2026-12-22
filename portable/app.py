@@ -150,9 +150,6 @@ class Desktop(LiveTools):
         ttk.Checkbutton(window, name='crashes', text='自动发送崩溃与异常报告', variable=value, command=toggle).pack(
             anchor='w', padx=18, pady=(16, 6))
         note('允许后会补发本机最近 7 天的有效报告。关闭会清除当前待发报告，30 天内不再询问。新报告仍在本机暂存，未经允许不会发送。')
-        note('报告包括时间、异常类型、预设描述和模块，可能包含退出码和模块行号。服务端明细保留 30 天，问题汇总长期保留。')
-        note('星舟每次启动时自动发送一次启动统计。事件明细保留 30 天，安装和每日活跃记录长期保留。')
-        note('两项共用星舟的随机安装 ID，另附事件 ID、时间、应用标识、版本和系统类别。不会发送抓包内容、原始日志、账号或文件路径。')
         ttk.Button(window, text='完成', command=window.destroy).pack(anchor='e', padx=20, pady=(0, 16))
         window.bind('<Escape>', lambda _: window.destroy())
         return window

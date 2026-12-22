@@ -6,6 +6,7 @@ import socket
 import tempfile
 import threading
 import time
+from tkinter import ttk
 
 from portable.runtime import CaptureRuntime
 
@@ -17,6 +18,10 @@ def verify_privacy_ui(app):
     window = app.privacy_settings()
     if 'startup' in window.children:
         raise RuntimeError('隐私与诊断中不应有启动统计开关')
+    labels = [child.cget('text') for child in window.winfo_children() if isinstance(child, ttk.Label)]
+    forbidden = ('报告包括时间', '星舟每次启动时自动发送', '两项共用星舟')
+    if any(any(text.startswith(prefix) for prefix in forbidden) for text in labels):
+        raise RuntimeError('隐私与诊断不应显示详细遥测说明')
     window.nametowidget('crashes').invoke()
     if not app.crashes.authorized:
         raise RuntimeError('崩溃授权未保存')

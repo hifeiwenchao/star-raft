@@ -4,6 +4,18 @@ import XCTest
 import CaptureCore
 
 final class CaptureStateTests: XCTestCase {
+  func testPrivacyPanelOmitsDetailedTelemetryDisclosure() throws {
+    let sourceURL = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .appendingPathComponent("Sources/BangCapture/App.swift")
+    let source = try String(contentsOf: sourceURL, encoding: .utf8)
+    XCTAssertFalse(source.contains("报告包括时间"))
+    XCTAssertFalse(source.contains("星舟每次启动时自动发送"))
+    XCTAssertFalse(source.contains("两项共用星舟"))
+  }
+
   @MainActor
   func testAutomaticStartupIsIndependentOfCrashPrompt() async throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
