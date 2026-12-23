@@ -7,7 +7,6 @@ import UniformTypeIdentifiers
 final class FeedbackComposer: ObservableObject {
   @Published var content = "" { didSet { edited() } }
   @Published var email = "" { didSet { edited() } }
-  @Published var category: FeedbackCategory = .other { didSet { edited() } }
   @Published private(set) var images: [FeedbackScreenshot] = []
   @Published private(set) var preparing = false
   @Published private(set) var sending = false
@@ -22,7 +21,7 @@ final class FeedbackComposer: ObservableObject {
     !preparing && !sending && !submitted && validation == nil && failure != .conflict
   }
   private func draft() throws -> FeedbackDraft {
-    try FeedbackDraft(content: content, category: category, email: email, images: images)
+    try FeedbackDraft(content: content, email: email, images: images)
   }
   var validation: FeedbackError? {
     do { _ = try draft(); return nil }
@@ -63,7 +62,6 @@ final class FeedbackComposer: ObservableObject {
     images = []
     content = ""
     email = ""
-    category = .other
   }
 
   func send() {
@@ -138,9 +136,6 @@ struct FeedbackPanel: View {
 
   private var editor: some View {
     VStack(alignment: .leading, spacing: 12) {
-      Picker("反馈类型", selection: $form.category) {
-        ForEach(FeedbackCategory.allCases, id: \.self) { category in Text(category.label).tag(category) }
-      }.pickerStyle(.segmented)
       HStack {
         Text("反馈内容").font(.headline)
         Spacer()

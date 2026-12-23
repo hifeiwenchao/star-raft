@@ -119,15 +119,12 @@ def normalized_text(value):
 @dataclass(frozen=True)
 class Draft:
     content: str = ''
-    category: str = 'other'
     email: str = ''
     images: tuple[Screenshot, ...] = ()
 
     def __post_init__(self):
         content = normalized_text(self.content)
         email = self.email.strip()
-        if self.category not in ('bug', 'suggestion', 'other'):
-            raise FeedbackError('请选择反馈类型。')
         if len(content) > 2000 or re.search(r'[\x00-\x08\x0b-\x1f\x7f\ud800-\udfff]', content):
             raise FeedbackError('正文限 2000 个字符，请移除特殊控制字符。')
         if not content.strip() and not self.images:
@@ -323,8 +320,6 @@ class Submission:
                     fields['content'] = self.draft.content
                 if self.draft.email:
                     fields['email'] = self.draft.email
-                if self.draft.category != 'other':
-                    fields['category'] = self.draft.category
                 if self.draft.images:
                     if any(until <= time.time() + BINDING_MARGIN for _, until in self.uploaded.values()):
                         raise FeedbackError('图片已过期，请重试。')

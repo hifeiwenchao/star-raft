@@ -58,7 +58,6 @@ public actor FeedbackSubmission {
       var fields: [String: Any] = ["app_id": TelemetryAPI.appID, "request_id": id]
       if !draft.content.isEmpty { fields["content"] = draft.content }
       if !draft.email.isEmpty { fields["email"] = draft.email }
-      if draft.category != .other { fields["category"] = draft.category.rawValue }
       if !draft.images.isEmpty {
         let deadline = Date(timeIntervalSinceNow: bindingMargin)
         fields["upload_ids"] = try draft.images.indices.map { index -> String in

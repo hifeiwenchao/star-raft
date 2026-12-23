@@ -39,6 +39,9 @@ def verify_feedback_ui(app):
     panel = app.feedback()
     panel.window.update_idletasks()
     empty_height = panel.window.winfo_reqheight()
+    if any(isinstance(control, ttk.Radiobutton) for row in panel.editor.winfo_children()
+           for control in row.winfo_children()):
+        raise RuntimeError('反馈窗口不应显示类型选择')
     if panel.status.winfo_manager() or not panel.send_button.instate(['disabled']):
         raise RuntimeError('空草稿不应显示错误或允许提交')
     panel.content.insert('1.0', '问题描述')
@@ -48,6 +51,8 @@ def verify_feedback_ui(app):
     panel.email.set('example@example.com')
     if panel.status.winfo_manager() or panel.send_button.instate(['disabled']):
         raise RuntimeError('修正邮箱后应收起提示并允许提交纯文字')
+    if panel.draft().email != 'example@example.com' or panel.draft().content != '问题描述':
+        raise RuntimeError('反馈草稿应保留正文和联系邮箱')
     if set(panel.send_button.master.pack_slaves()) != {panel.close_button, panel.send_button}:
         raise RuntimeError('编辑反馈时底部只应显示关闭和提交按钮')
     for fmt in ('PNG', 'JPEG', 'WEBP'):

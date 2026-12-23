@@ -101,7 +101,7 @@ final class FeedbackTests: XCTestCase {
 
   func testTextOnlyAndReceiptAreIndependentOfInstallation() async throws {
     let server = Server([try reply(["feedback_id": receipt])])
-    let draft = try FeedbackDraft(content: "希望增加快捷键", category: .suggestion, email: "  ")
+    let draft = try FeedbackDraft(content: "希望增加快捷键", email: "  ")
     let operation = FeedbackSubmission(draft, send: { try await server.send($0) })
     for _ in 0..<2 {
       let result = try await operation.submit()
@@ -110,10 +110,9 @@ final class FeedbackTests: XCTestCase {
     let requests = await server.requests
     XCTAssertEqual(requests.map { $0.url?.absoluteString }, [submitURL])
     let body = try fields(XCTUnwrap(requests.first))
-    XCTAssertEqual(Set(body.keys), ["app_id", "request_id", "content", "category"])
+    XCTAssertEqual(Set(body.keys), ["app_id", "request_id", "content"])
     XCTAssertEqual(body["app_id"] as? String, "star-raft")
     XCTAssertEqual(body["content"] as? String, "希望增加快捷键")
-    XCTAssertEqual(body["category"] as? String, "suggestion")
     let id = try XCTUnwrap(body["request_id"] as? String)
     XCTAssertTrue(id.wholeMatch(of: #/[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}/#) != nil)
   }
@@ -123,7 +122,7 @@ final class FeedbackTests: XCTestCase {
     let server = Server([try reply(["uploads": [form(ids[0]), form(ids[1])]]), (201, nil, Data()), (403, nil, Data()),
       try reply(["uploads": [form(ids[2])]]), (201, nil, Data()), nil, (429, "90", Data()), try reply(["feedback_id": receipt])])
     let picture = try image()
-    let draft = try FeedbackDraft(content: "问题", category: .bug, email: "user@example.com", images: [picture, picture])
+    let draft = try FeedbackDraft(content: "问题", email: "user@example.com", images: [picture, picture])
     let operation = FeedbackSubmission(draft, send: { try await server.send($0) }, sleep: { await server.record($0) })
     do { _ = try await operation.submit(); XCTFail() } catch { XCTAssertEqual(error as? FeedbackError, .upload) }
     let result = try await operation.submit()
@@ -143,7 +142,9 @@ final class FeedbackTests: XCTestCase {
     XCTAssertEqual(metadata.first?["content_type"] as? String, "image/png")
     XCTAssertEqual(metadata.first?["size"] as? Int, picture.data.count)
     XCTAssertEqual((next["files"] as? [[String: Any]])?.count, 1)
-    XCTAssertEqual(Set(final.keys), ["app_id", "request_id", "content", "email", "category", "upload_ids"])
+    XCTAssertEqual(Set(final.keys), ["app_id", "request_id", "content", "email", "upload_ids"])
+    XCTAssertEqual(final["content"] as? String, "问题")
+    XCTAssertEqual(final["email"] as? String, "user@example.com")
     XCTAssertEqual(final["upload_ids"] as? [String], [ids[0], ids[2]])
     XCTAssertEqual(Set(requests.suffix(3).compactMap(\.httpBody)).count, 1)
     for i in [1, 2, 4] {

@@ -16,7 +16,6 @@ final class FeedbackPanelTests: XCTestCase {
     XCTAssertLessThanOrEqual(emptySize.height, 420)
     XCTAssertFalse(form.canSubmit)
     form.content = "启动时出现错误"
-    form.category = .bug
     XCTAssertTrue(form.canSubmit)
     form.email = "invalid"
     XCTAssertEqual(form.validation, .email)

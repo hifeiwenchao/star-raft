@@ -27,21 +27,8 @@ public enum FeedbackError: LocalizedError, Sendable, Equatable {
   }
 }
 
-public enum FeedbackCategory: String, CaseIterable, Sendable {
-  case bug, suggestion, other
-
-  public var label: String {
-    switch self {
-    case .bug: return "问题"
-    case .suggestion: return "建议"
-    case .other: return "其他"
-    }
-  }
-}
-
 public struct FeedbackDraft: Sendable {
   public let content: String
-  public let category: FeedbackCategory
   public let email: String
   public let images: [FeedbackScreenshot]
 
@@ -66,8 +53,7 @@ public struct FeedbackDraft: Sendable {
     return labels.allSatisfy { $0.wholeMatch(of: #/[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?/#) != nil }
   }
 
-  public init(content: String = "", category: FeedbackCategory = .other, email: String = "",
-              images: [FeedbackScreenshot] = []) throws {
+  public init(content: String = "", email: String = "", images: [FeedbackScreenshot] = []) throws {
     let text = Self.normalize(content)
     guard images.count <= 3 else { throw FeedbackError.count }
     guard text.unicodeScalars.count <= 2000, !text.unicodeScalars.contains(where: {
@@ -78,7 +64,6 @@ public struct FeedbackDraft: Sendable {
     let mail = email.trimmingCharacters(in: .whitespacesAndNewlines)
     guard mail.isEmpty || Self.validMail(mail) else { throw FeedbackError.email }
     self.email = mail
-    self.category = category
     self.images = images
   }
 }

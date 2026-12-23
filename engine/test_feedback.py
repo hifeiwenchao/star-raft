@@ -87,7 +87,7 @@ class FeedbackTests(unittest.TestCase):
         for args in ({}, {'content': ' \t\n '}, {'content': '好' * 2001}, {'content': 'a\x00b'},
                      {'content': 'a\x7fb'}, {'content': 'ok', 'email': 'a@x.test,b@y.test'},
                      {'content': 'ok', 'email': 'a\nb@example.com'}, {'content': 'ok', 'email': 'x' * 255},
-                     {'content': 'ok', 'category': 'debug'}, {'images': (self.image,) * 4}):
+                     {'images': (self.image,) * 4}):
             with self.subTest(args=list(args)), self.assertRaises(fb.FeedbackError):
                 fb.Draft(**args)
         self.assertEqual(fb.Draft(content='👍' * 2000).content, '👍' * 2000)
@@ -124,7 +124,7 @@ class FeedbackTests(unittest.TestCase):
             requests.append((url, data, mime))
             return reply(feedback_id=RECEIPT)
 
-        item = fb.Submission(fb.Draft(content='想增加新功能', category='suggestion', email='  '), send=send)
+        item = fb.Submission(fb.Draft(content='想增加新功能', email='  '), send=send)
         self.assertEqual(item.submit(), RECEIPT)
         self.assertEqual(item.submit(), RECEIPT)
         self.assertEqual(len(requests), 1)
@@ -133,7 +133,7 @@ class FeedbackTests(unittest.TestCase):
         body = json.loads(raw)
         rid = body.pop('request_id')
         self.assertEqual(str(uuid.UUID(rid, version=4)), rid)
-        self.assertEqual(body, dict(app_id='star-raft', content='想增加新功能', category='suggestion'))
+        self.assertEqual(body, dict(app_id='star-raft', content='想增加新功能'))
 
     def test_large_screenshot_has_bounded_views_and_no_hidden_pixels(self):
         buf = io.BytesIO()
@@ -157,7 +157,7 @@ class FeedbackTests(unittest.TestCase):
                 raise response
             return response
 
-        item = fb.Submission(fb.Draft(images=(self.image, self.image), content='问题', category='bug',
+        item = fb.Submission(fb.Draft(images=(self.image, self.image), content='问题',
                                       email='user@example.com'), send=send)
         self.assertFalse(requests)
         with self.assertRaises(fb.FeedbackError):
@@ -172,7 +172,7 @@ class FeedbackTests(unittest.TestCase):
         rid = first['request_id']
         self.assertEqual(first, dict(app_id='star-raft', request_id=rid, scene='feedback_screenshot', files=[metadata]*2))
         self.assertEqual(second, dict(first, files=[metadata]))
-        self.assertEqual(final, dict(app_id='star-raft', request_id=rid, category='bug', email='user@example.com',
+        self.assertEqual(final, dict(app_id='star-raft', request_id=rid, email='user@example.com',
                                      content='问题', upload_ids=[forms[0]['upload_id'], forms[2]['upload_id']]))
         self.assertEqual(len({r[1] for r in requests[5:]}), 1)
         for _, data, mime in [requests[i] for i in (1, 2, 4)]:

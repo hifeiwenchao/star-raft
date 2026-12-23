@@ -15,7 +15,6 @@ class FeedbackPanel:
         window.grab_set()
         window.protocol('WM_DELETE_WINDOW', self.close)
         window.bind('<Escape>', lambda _: self.close())
-        self.category = tk.StringVar(window, 'other')
         self.email = tk.StringVar(window)
         self.message = tk.StringVar(window)
         self.counter = tk.StringVar(window)
@@ -27,15 +26,6 @@ class FeedbackPanel:
         self.success_timer = None
         self.editor = panel = ttk.Frame(window, padding=18)
         panel.pack(fill='both', expand=True)
-
-        row = ttk.Frame(panel)
-        row.pack(fill='x', pady=(6, 10))
-        ttk.Label(row, text='反馈类型').pack(side='left', padx=(0, 14))
-        self.controls = []
-        for value, name in [('bug', '问题'), ('suggestion', '建议'), ('other', '其他')]:
-            radio = ttk.Radiobutton(row, text=name, value=value, variable=self.category, command=self.edited)
-            radio.pack(side='left', padx=6)
-            self.controls.append(radio)
 
         row = ttk.Frame(panel)
         row.pack(fill='x')
@@ -54,9 +44,8 @@ class FeedbackPanel:
         row = ttk.Frame(panel)
         row.pack(fill='x', pady=(0, 12))
         ttk.Label(row, text='联系邮箱（选填，仅用于联系）').pack(side='left')
-        entry = ttk.Entry(row, textvariable=self.email)
-        entry.pack(side='left', fill='x', expand=True)
-        self.controls.append(entry)
+        self.email_entry = ttk.Entry(row, textvariable=self.email)
+        self.email_entry.pack(side='left', fill='x', expand=True)
         row = ttk.Frame(panel)
         row.pack(fill='x')
         self.add = ttk.Button(row, text='添加图片…', command=self.pick)
@@ -83,8 +72,8 @@ class FeedbackPanel:
             self.status.pack_forget()
 
     def draft(self):
-        return feedback.Draft(self.content.get('1.0', 'end-1c'), self.category.get(),
-                              self.email.get(), tuple(self.images))
+        return feedback.Draft(content=self.content.get('1.0', 'end-1c'),
+                              email=self.email.get(), images=tuple(self.images))
 
     def changed(self, _):
         if self.content.edit_modified():
@@ -106,8 +95,7 @@ class FeedbackPanel:
         text = self.content.get('1.0', 'end-1c')
         self.counter.set(f'{len(feedback.normalized_text(text))} / 2000')
         readonly = self.busy or self.locked
-        self.content.configure(state='disabled' if readonly else 'normal')
-        for control in self.controls + list(self.tiles.winfo_children()):
+        for control in (self.content, self.email_entry, *self.tiles.winfo_children()):
             control.configure(state='disabled' if readonly else 'normal')
         self.add.configure(state='disabled' if readonly or len(self.images) >= 3 else 'normal')
         if self.locked and not self.busy:
@@ -134,7 +122,6 @@ class FeedbackPanel:
         self.content.configure(state='normal')
         self.content.delete('1.0', 'end')
         self.content.edit_reset()
-        self.category.set('other')
         self.email.set('')
         self.images.clear()
         self.render_images()
